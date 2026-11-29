@@ -1316,6 +1316,13 @@ class Controller {
     if (p.key !== null && p.key !== undefined) await this.writeChecked(T + G.OFS_EFCT + 0x06, [p.key], "key");
     if (p.level !== null) await this.writeChecked(T + G.OFS_EFCT + G.EFCT_LEVEL, G.intToNibbles(p.level, 2), "patch volume");
     await this.writeChecked(T + G.OFS_COMMON, G.encodeName(p.title), "name");
+    // point the expression pedal at what the tone has: volume, wah, or volume with the toe switch flipping to wah
+    const hasFV = p.blocks.some((b) => b.effect === "FOOT VOLUME"), hasPFX = p.blocks.some((b) => PEDAL_TYPES.includes(b.effect));
+    const pedal = hasFV && hasPFX ? 3 : hasFV ? 1 : hasPFX ? 2 : null;
+    if (pedal !== null) {
+      await this.disableAssigns(G.SRC_EXP1);
+      await this.writeChecked(T + G.OFS_COMMON + G.COMMON_EXP1_FUNC, [pedal], "pedal");
+    }
     this.dirty = true; this.raw = null; this.fx = null;
     await this.loadPatch();
     await this.loadEditor();
@@ -1570,6 +1577,58 @@ class Controller {
     await this.loadEditor();
   }
 
+  // ------------------------------------------------------------ keep pedal settings working
+  // What a pedal / toe switch function needs in the patch to do anything.
+  static pedalNeeds(kind, value) {
+    const v = Number(value);
+    if (kind === "toe") return { fv: false, pfx: v === 12 };          // PFX on/off
+    return { fv: [1, 3, 4, 5].includes(v), pfx: [2, 3, 5].includes(v) };
+  }
+
+  // Add FOOT VOLUME (end of the chain) and/or WAH (start of the chain) when a pedal setting
+  // needs them and the patch has none. Returns what was added, or a note if it couldn't.
+  async ensurePedalBlocks(needs) {
+    const names = () => (this.blocks || []).map((b) => b.name.replace(/ \d+$/, ""));
+    const added = [];
+    const want = [];
+    if (needs.pfx && !names().some((n) => PEDAL_TYPES.includes(n))) want.push(["WAH", "start"]);
+    if (needs.fv && !names().includes("FOOT VOLUME")) want.push(["FOOT VOLUME", "end"]);
+    for (const [name, where] of want) {
+      try { await this.insertBlock(G.FX_TYPES.indexOf(name), where); added.push(name); }
+      catch (e) { return { added, note: `Couldn't add ${name}: ${e.message}` }; }
+    }
+    return { added };
+  }
+
+  async insertBlock(type, where) {
+    if ((this.blocks || []).some((b) => b.routing)) throw new Error("this patch splits the signal, so add it by hand");
+    const T = G.TEMP_BASE;
+    const e = await this.read(T + G.OFS_EFCT, 0x3E);
+    const seq = chainSeq(e), used = new Set(seq.filter((n) => n < 20));
+    const slot = [...Array(G.FX_SLOTS).keys()].find((n) => !used.has(n));
+    if (slot === undefined) throw new Error("all 20 effect blocks are in use");
+    await this.write(G.fxAddr(T, slot), [type]);
+    await sleep(300);
+    const got = (await this.read(G.fxAddr(T, slot), 1))[0];
+    if (got !== type) throw new Error("the patch is out of processing power; remove another effect first");
+    await this.write(G.fxAddr(T, slot) + 1, [1]);
+    const fx = seq.map((n, i) => (n < 20 ? i : -1)).filter((i) => i >= 0);
+    const at = where === "start" ? (fx.length ? fx[0] : 0) : (fx.length ? fx[fx.length - 1] + 1 : seq.length);
+    const nseq = [...seq.slice(0, at), slot, ...seq.slice(at)];
+    await this.writeChecked(T + G.OFS_EFCT + G.EFCT_CHAIN_TOP, chainBytes(e, nseq, []), "effect order");
+    this.dirty = true;
+    await this.loadPatch();
+  }
+
+  async setPedalFunction(which, value) {
+    const [ofs, src, kind] = which === "exp2" ? [G.COMMON_EXP2_FUNC, G.SRC_EXP2, "exp"] : [G.COMMON_EXP1_FUNC, G.SRC_EXP1, "exp"];
+    if (Number(value)) await this.disableAssigns(src);
+    await this.setCommon(ofs, value, "pedal");
+    const r = await this.ensurePedalBlocks(Controller.pedalNeeds(kind, value));
+    await this.loadEditor();
+    return pedalMsg("Pedal updated", r);
+  }
+
   async disableAssigns(source) {
     for (let k = 0; k < G.ASSIGNS; k++) {
       const addr = G.assignAddr(G.TEMP_BASE, k);
@@ -1623,7 +1682,7 @@ class Controller {
   }
 
   async editTask(fn, done) {
-    try { await fn(); if (done) this.notify(done); }
+    try { const r = await fn(); if (done) this.notify(done === true ? r : done); }   // done === true: fn returns the message
     catch (e) {
       console.warn(e); this.notify(e.message, "error");
       if (this.memory !== null) { try { await this.loadEditor(); } catch (e2) { /* ignore */ } }
@@ -1681,21 +1740,16 @@ class Controller {
       case "close_fx": this.fx = null; return this.broadcast();
       case "fx_param": return this.editTask(() => this.setFxParam(Number(cmd.slot), Number(cmd.k), cmd.value, !!cmd.check));
       case "set_name": return this.editTask(() => this.setName(cmd.name), "Name changed");
-      case "set_exp": {
-        const [ofs, src] = cmd.which === "exp2" ? [G.COMMON_EXP2_FUNC, G.SRC_EXP2] : [G.COMMON_EXP1_FUNC, G.SRC_EXP1];
-        return this.editTask(async () => {
-          if (Number(cmd.value)) await this.disableAssigns(src);
-          await this.setCommon(ofs, cmd.value, "pedal");
-          await this.loadEditor();
-        }, "Pedal updated");
-      }
+      case "set_exp": return this.editTask(() => this.setPedalFunction(cmd.which, Number(cmd.value)), true);
       case "set_toe":
         return this.editTask(async () => {
           if (Number(cmd.func)) await this.disableAssigns(G.SRC_EXP1_SW);
           await this.setCommon(G.COMMON_EXP1SW_FUNC, cmd.func, "toe switch");
           await this.setCommon(G.COMMON_EXP1SW_MODE, cmd.mode || 0, "toe switch mode");
+          const r = await this.ensurePedalBlocks(Controller.pedalNeeds("toe", cmd.func));
           await this.loadEditor();
-        }, "Toe switch updated");
+          return pedalMsg("Toe switch updated", r);
+        }, true);
       case "set_type": return this.editTask(() => this.setType(Number(cmd.slot), Number(cmd.type)), "Effect changed");
       case "program_assign": return this.editTask(() => this.programAssign(cmd), "Pedal assignment set");
       case "assign_off": return this.editTask(() => this.assignOff(cmd.index), "Assignment removed");
@@ -1764,6 +1818,12 @@ function applySection(base, title, spec) {
     }
     return { offset: ofs, data: G.toHex(data) };
   });
+}
+
+const PEDAL_TYPES = ["WAH", "BASS WAH", "PEDAL BEND", "BASS PEDAL BEND"];
+function pedalMsg(head, r) {
+  if (r.note) return `${head}. ${r.note}`;
+  return r.added.length ? `${head}, and added ${r.added.join(" and ")} so it works (not saved yet)` : head;
 }
 
 // chain: efct[0x0C] = top item, efct[0x0D + n] = next item of n (stored +1; 0 = end)
@@ -2827,18 +2887,25 @@ function isoNow() {
 
   function showCustom(on) { $("customBox").classList.toggle("hidden", !on); }
 
-  function pedalHint() {
+  function pedalHint(justChanged) {
     const v = $("expSel").value, names = fxBlocks().map((b) => b.name.replace(/ \d+$/, ""));
     const needsFV = ["1", "3", "4", "5"].includes(v), needsPFX = ["2", "3", "5"].includes(v);
     const missing = [];
     if (needsFV && !names.includes("FOOT VOLUME")) missing.push("a FOOT VOLUME block");
     if (needsPFX && !names.some((n) => PEDAL_TYPES.includes(n))) missing.push("a WAH or PEDAL BEND block");
-    $("expHint").textContent = missing.length ? `This patch needs ${missing.join(" and ")} for that to work. Tap an effect and change its type to add one.` : "";
+    const h = $("expHint"); h.textContent = "";
+    if (!missing.length || v === "custom") return;
+    const adds = missing.map((m) => (m.includes("WAH") ? "a WAH block" : m)).join(" and ");
+    if (justChanged) { h.textContent = `Adding ${adds} so that works…`; return; }
+    h.textContent = `This patch has no ${missing.map((m) => m.replace(/^an? /, "")).join(" or ")}, so the pedal does nothing yet. `;
+    const add = mkBtn("Add it", "", () => { h.textContent = `Adding ${adds}…`; send({ cmd: "set_exp", which: "exp1", value: Number(v) }); });
+    add.style.marginTop = "8px"; add.id = "expAddBtn";
+    h.append(document.createElement("br"), add);
   }
 
   $("expSel").addEventListener("change", () => {
     const v = $("expSel").value;
-    showCustom(v === "custom"); pedalHint();
+    showCustom(v === "custom"); pedalHint(true);
     if (v !== "custom") send({ cmd: "set_exp", which: "exp1", value: Number(v) });
   });
   $("exp2Sel").addEventListener("change", () => send({ cmd: "set_exp", which: "exp2", value: Number($("exp2Sel").value) }));
