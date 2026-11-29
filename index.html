@@ -654,6 +654,7 @@ class FakePedal {
     this.rejected = 0;
     this.drop = 0;        // tests: share of requests that get no reply (a flaky Bluetooth link)
     this.silent = false;  // tests: the pedal stops answering
+    this.refuseOnce = new Set();  // tests: effect types refused the first time (out of processing power)
   }
   async choose() { this.kind = "demo"; this.onStatus(); }
   async disconnect() { this.kind = "disconnected"; this.onStatus(); }
@@ -769,6 +770,10 @@ class FakePedal {
       if (!p) return true;
       if (!this._assignOk(p.addr, p.data)) { this.rejected++; return true; }
       if (!this._paramOk(p.addr, p.data)) { this.rejected++; return true; }
+      if (p.data.length === 1 && this.refuseOnce.has(p.data[0])) {
+        const loc = this._locate(p.addr);
+        if (loc && loc[2] >= G.OFS_FX && (loc[2] - G.OFS_FX) % G.FX_STRIDE === 0) { this.refuseOnce.delete(p.data[0]); this.rejected++; return true; }
+      }
       // a new effect type in a block starts from that effect's default settings
       if (p.data.length === 1) {
         const loc = this._locate(p.addr);
@@ -1073,7 +1078,8 @@ class Controller {
   }
 
   async progress(done, total, message, force = false) {
-    this.job = { task: this.job ? this.job.task : "", done, total, message };
+    if (!this.job) return;          // only runJob starts a job; never leave a stale one behind
+    this.job = { task: this.job.task, done, total, message };
     const now = performance.now();
     if (force || now - this._lastProgress > 400) { this._lastProgress = now; this.broadcast(); }
   }
@@ -1286,13 +1292,25 @@ class Controller {
     const T = G.TEMP_BASE, warnings = [...p.warnings];
     const first = p.sections[0], onKeys = new Set(first ? first.on : p.blocks.map((b) => b.key));
     const steps = p.blocks.length + 2;
+    // Effects go in one block at a time, so the pedal can briefly hold old and new heavy effects
+    // together and refuse one. Refused blocks are tried again once the rest are in place.
+    const putType = async (i, type) => {
+      await this.write(G.fxAddr(T, i), [type]);
+      await sleep(300);
+      return (await this.read(G.fxAddr(T, i), 1))[0];
+    };
+    const refused = [];
+    for (let i = 0; i < p.blocks.length; i++) {
+      await this.progress(i, steps, `Setting up ${p.blocks[i].key}`, true);
+      if ((await putType(i, p.blocks[i].type)) !== p.blocks[i].type) refused.push(i);
+    }
+    for (const i of refused) {
+      const got = await putType(i, p.blocks[i].type);
+      if (got !== p.blocks[i].type) throw new Error(`The pedal refused ${p.blocks[i].effect} in block ${i + 1} (it kept ${G.fxName(got)}). The patch may be out of processing power; try a recipe with fewer or lighter effects`);
+    }
     for (let i = 0; i < p.blocks.length; i++) {
       const b = p.blocks[i], base = G.fxAddr(T, i);
-      await this.progress(i, steps, `Setting up ${b.key}`, true);
-      await this.write(base, [b.type]);
-      await sleep(300);
-      const got = (await this.read(base, 1))[0];
-      if (got !== b.type) throw new Error(`The pedal refused ${b.effect} in block ${i + 1} (it kept ${G.fxName(got)}). The patch may be out of processing power; try a recipe with fewer or lighter effects`);
+      await this.progress(i, steps, `Setting ${b.key}`);
       for (const st of b.settings) {
         const addr = G.paramAddr(T, i, st.k);
         await this.send(G.dt1(addr, G.encodeParam(st.value)));
@@ -1327,7 +1345,7 @@ class Controller {
     await this.loadPatch();
     await this.loadEditor();
     const n = warnings.length;
-    return `Loaded the “${p.title}” tone into the patch you're on (not saved yet).` +
+    return `Loaded the “${p.title}” tone into ${G.memoryLabel(this.memory)} (not saved yet; Build song bank writes the bank).` +
       (n ? ` ${n} note${n > 1 ? "s" : ""}: ${warnings.slice(0, 3).join("; ")}${n > 3 ? "; …" : ""}` : "");
   }
 
@@ -1704,6 +1722,8 @@ class Controller {
   async handle(cmd) {
     const a = cmd.cmd;
     if (!this.connected && !["delete_song", "delete_backup"].includes(a)) { this.notify("Connect to the pedal first", "error"); return; }
+    // a backup, restore, tone load or song build is writing to the pedal: changes now would mix in with it
+    if (this.job && BUSY_BLOCKED.has(a)) { this.notify(`Wait for ${this.job.task.toLowerCase()} to finish`, "warn"); this.broadcast(); return; }
     switch (a) {
       case "step": return this.select(((this.memory ?? 0) + Number(cmd.delta || 1) + G.TOTAL_MEMORIES) % G.TOTAL_MEMORIES);
       case "select": return this.select(Number(cmd.memory));
@@ -1821,6 +1841,8 @@ function applySection(base, title, spec) {
 }
 
 const PEDAL_TYPES = ["WAH", "BASS WAH", "PEDAL BEND", "BASS PEDAL BEND"];
+const BUSY_BLOCKED = new Set(["add_block", "assign_off", "fx", "fx_param", "level", "program_assign", "save_current", "select",
+  "set_exp", "set_name", "set_toe", "set_type", "step", "use_patch_pedal", "write_raw"]);
 function pedalMsg(head, r) {
   if (r.note) return `${head}. ${r.note}`;
   return r.added.length ? `${head}, and added ${r.added.join(" and ")} so it works (not saved yet)` : head;
@@ -1991,6 +2013,7 @@ function isoNow() {
     padding: 6px 8px; font-size: 13px; line-height: 1.2; display: flex; flex-direction: column; gap: 3px; overflow: hidden; }
   .slot .no { font-size: 11px; color: var(--muted); }
   .slot .nm { font-weight: 600; word-break: break-word; }
+  .slot .unsaved { display: block; font-size: 11px; color: var(--accent); margin-top: 2px; }
   .slot.cur { border-color: var(--blue); }
   .slot.sel { border-color: var(--accent); background: #2a1a10; box-shadow: 0 0 0 1px var(--accent) inset; }
   .slot.tgt { border-color: var(--text); border-style: dashed; }
@@ -3677,7 +3700,7 @@ function isoNow() {
     $("libLoad").disabled = !!job || s.connection === "disconnected";
     $("libBackupAll").disabled = $("libRestoreAll").disabled = !!job || s.connection === "disconnected";
     const q = $("libSearch").value.trim().toLowerCase();
-    const key = JSON.stringify([s.library, s.memory, libSel, libTgt, q, !!job, s.undo, s.connection, libBank, libRest, s.peek, (s.backups || []).map((b) => b.file)]);
+    const key = JSON.stringify([s.library, s.memory, s.dirty, s.name, libSel, libTgt, q, !!job, s.undo, s.connection, libBank, libRest, s.peek, (s.backups || []).map((b) => b.file)]);
     if (key === libKey) return;
     libKey = key;
 
@@ -3696,7 +3719,10 @@ function isoNow() {
           const b = document.createElement("button");
           b.className = "slot" + (n === s.memory ? " cur" : "") + (n === libSel ? " sel" : "") + (n === libTgt ? " tgt" : "")
             + (q && !nm.toLowerCase().includes(q) ? " dim" : "");
-          b.innerHTML = `<span class="no">${label(n)}${n === s.memory ? " · playing" : ""}</span><span class="nm">${esc(nm || "—")}</span>`;
+          // the patch you're playing with unsaved changes: show what you're hearing, marked as not saved
+          const unsaved = n === s.memory && s.dirty && s.name && s.name !== nm;
+          b.innerHTML = `<span class="no">${label(n)}${n === s.memory ? " · playing" : ""}</span><span class="nm">${esc(unsaved ? s.name : nm || "—")}</span>` +
+            (unsaved ? `<span class="unsaved">not saved · stored: ${esc(nm || "—")}</span>` : "");
           b.disabled = !!job;
           b.addEventListener("click", () => tapSlot(n));
           box.appendChild(b);
