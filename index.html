@@ -652,6 +652,8 @@ class FakePedal {
     this.memory = 0;
     this.bank = 0;
     this.rejected = 0;
+    this.drop = 0;        // tests: share of requests that get no reply (a flaky Bluetooth link)
+    this.silent = false;  // tests: the pedal stops answering
   }
   async choose() { this.kind = "demo"; this.onStatus(); }
   async disconnect() { this.kind = "disconnected"; this.onStatus(); }
@@ -753,6 +755,7 @@ class FakePedal {
     if ((s & 0xF0) === 0xB0 && d[1] === 0) this.bank = d[2];
     else if ((s & 0xF0) === 0xC0) { this.memory = Math.min(G.TOTAL_MEMORIES - 1, this.bank * 128 + d[1]); this.temp.clear(); }
     else if (s === 0xF0 && d[8] === G.CMD_RQ1) {
+      if (this.silent || Math.random() < this.drop) return true;
       const body = d.slice(9, -2);
       const addr = G.a2i(...body.slice(0, 4)), size = G.a2i(...body.slice(4, 8));
       setTimeout(() => {
@@ -1040,12 +1043,30 @@ class Controller {
 
   // ------------------------------------------------------------ backup / restore
 
+  // Reads a whole patch. Patient with Bluetooth: each reply gets several tries, and if the
+  // patch still fails (or the link drops and comes back) the whole patch is tried again.
   async readPatch(base) {
-    const sections = [];
-    for (const [ofs, size] of G.PATCH_SECTIONS) {
-      sections.push({ offset: ofs, data: G.toHex(await this.read(base + ofs, size, 2000)) });
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.waitConnected(30000);
+        const sections = [];
+        for (const [ofs, size] of G.PATCH_SECTIONS) {
+          sections.push({ offset: ofs, data: G.toHex(await this.read(base + ofs, size, 2500, 4)) });
+        }
+        return { name: G.decodeName(G.fromHex(sections[0].data)) || "", sections };
+      } catch (e) {
+        if (attempt >= 4) throw e;
+        if (this.job) await this.progress(this.job.done, this.job.total, `No reply from the pedal, trying again (${attempt} of 3)…`, true);
+        await sleep(1500 * attempt);
+      }
     }
-    return { name: G.decodeName(G.fromHex(sections[0].data)) || "", sections };
+  }
+  async waitConnected(ms) {
+    const t0 = performance.now();
+    while (!this.connected) {
+      if (performance.now() - t0 > ms) throw new Error("The pedal disconnected");
+      await sleep(500);
+    }
   }
   async writePatch(base, sections) {
     for (const s of sections) await this.write(base + Number(s.offset), G.fromHex(s.data));
@@ -1075,15 +1096,32 @@ class Controller {
     return `Saved ${file}`;
   }
 
-  async backupAll() {
-    const patches = [];
-    for (let n = 0; n < G.USER_MEMORIES; n++) {
-      await this.progress(n, G.USER_MEMORIES, `Reading ${G.memoryLabel(n)}`);
-      const { name, sections } = await this.readPatch(G.userBase(n));
-      patches.push({ memory: n, name, sections });
+  // resume = a partial backup's file: carry on from where it stopped
+  async backupAll(resume) {
+    let patches = [], start = 0, created = isoNow();
+    if (resume) {
+      const d = await this.loadBackup(resume);
+      if (!d.partial) throw new Error("That backup is already complete");
+      patches = d.patches; start = Number(d.next); created = d.created || created;
     }
-    const doc = { format: "gx100-bank-v1", created: isoNow(), patches };
-    const file = await this.saveBackup(`All patches ${isoNow().slice(0, 16).replace("T", " ").replace(":", "")}`, doc);
+    for (let n = start; n < G.USER_MEMORIES; n++) {
+      await this.progress(n, G.USER_MEMORIES, `Reading ${G.memoryLabel(n)}`);
+      let got;
+      try { got = await this.readPatch(G.userBase(n)); }
+      catch (e) {
+        if (!patches.length) throw e;
+        // keep what's been read, so the backup can carry on later instead of starting over
+        const doc = { format: "gx100-bank-v1", created, partial: true, next: n,
+                      name: `All patches (stopped at ${G.memoryLabel(n)})`, patches };
+        await this.store.remove("backups", resume || "").catch(() => {});
+        await this.saveBackup(`All patches partial ${created.slice(0, 16).replace("T", " ").replace(":", "")}`, doc);
+        throw new Error(`${e.message}. The ${n} patches read so far are kept: on the Backups page, tap Continue backup to pick up from ${G.memoryLabel(n)}`);
+      }
+      patches.push({ memory: n, name: got.name, sections: got.sections });
+    }
+    const doc = { format: "gx100-bank-v1", created, patches };
+    if (resume) await this.store.remove("backups", resume);
+    const file = await this.saveBackup(`All patches ${created.slice(0, 16).replace("T", " ").replace(":", "")}`, doc);
     return `Saved all 200 patches as ${file}. Export a copy to Files to keep it safe.`;
   }
 
@@ -1232,11 +1270,18 @@ class Controller {
   // ------------------------------------------------------------ full-patch recipes
   // Write a recipe's tone into the patch you're on (the edit buffer): effects, settings,
   // order, tempo, key, volume and name. Every setting is read back; refusals become warnings.
-  async loadTone(file) {
+  // memory: switch to this patch first (the first slot of the bank chosen in the song builder)
+  async loadTone(file, memory) {
     const row = await this.store.get("songs", file);
     if (!row) throw new Error("Recipe not found");
     const p = R.plan(row.doc);
     if (p.errors.length) throw new Error(p.errors.join(". "));
+    if (memory !== undefined && memory !== null && memory !== this.memory) {
+      await this.progress(0, 1, `Switching to ${G.memoryLabel(memory)}`, true);
+      await this.select(memory);
+      if (this.memory !== memory) throw new Error(`Couldn't switch to ${G.memoryLabel(memory)}. Check that MAP SELECT is set to FIX on the pedal`);
+      await this.loadPatch();
+    }
     if ((this.blocks || []).some((b) => b.routing)) throw new Error("This patch splits the signal (divider/mixer). Pick a simpler patch to load the tone into");
     const T = G.TEMP_BASE, warnings = [...p.warnings];
     const first = p.sections[0], onKeys = new Set(first ? first.on : p.blocks.map((b) => b.key));
@@ -1435,6 +1480,7 @@ class Controller {
         file: r.file, kind: r.doc.format === "gx100-bank-v1" ? "bank" : "patch",
         name: r.doc.name || "", source: r.doc.source || "", created: r.doc.created || "",
         count: r.doc.patches ? r.doc.patches.length : 1,
+        ...(r.doc.partial ? { partial: true, next: r.doc.next } : {}),
       }));
       this.songs = (await this.store.all("songs")).map((r) => ({
         file: r.file, title: r.doc.title, notes: r.doc.notes, sections: r.doc.sections,
@@ -1610,9 +1656,9 @@ class Controller {
       case "refresh": this.memory = null; await this.sync(); return this.broadcast();
       case "save_current": return this.runJob("Save", () => this.saveCurrent());
       case "build_song": return this.runJob("Song bank", () => this.buildSong(cmd));
-      case "load_tone": return this.runJob("Load tone", () => this.loadTone(cmd.file));
+      case "load_tone": return this.runJob("Load tone", () => this.loadTone(cmd.file, cmd.memory === undefined ? null : Number(cmd.memory)));
       case "backup_current": return this.runJob("Backup", () => this.backupCurrent());
-      case "backup_all": return this.runJob("Backup all", () => this.backupAll());
+      case "backup_all": return this.runJob("Backup all", () => this.backupAll(cmd.resume));
       case "restore": return this.runJob("Restore", () => this.restorePatch(cmd.file, Number(cmd.target)));
       case "restore_bank": return this.runJob("Restore all", () => this.restoreBank(cmd.file));
       case "load_library": return this.runJob("Organize patches", () => this.loadLibrary());
@@ -1982,6 +2028,7 @@ function isoNow() {
       <button class="btn" id="cUsb">USB MIDI</button>
       <button class="btn" id="cDemo">Try the demo</button>
     </div>
+    <p class="note" id="bleHelp"><b>Pedal not in the list?</b> Make sure it isn't connected to the iPad directly: open <b>Settings › Bluetooth</b>, tap <b>ⓘ</b> next to the GX-100 and choose <b>Disconnect</b> (or <b>Forget This Device</b>), then tap Bluetooth here again. The pedal only shows up when nothing else is connected to it.</p>
     <p class="warn hidden" id="noBle">This browser can't use Bluetooth. On iPad or iPhone, open this page in the free <b>Bluefy</b> browser. Safari can't talk to Bluetooth devices.</p>
   </section>
 
@@ -2287,7 +2334,10 @@ function isoNow() {
       await ctl.connect(kind);
       settings.last = kind; saveSettings();
     } catch (e) {
-      if (e && e.name === "NotFoundError") return;   // closed the device picker
+      if (e && e.name === "NotFoundError") {   // closed the device picker (often because the pedal wasn't listed)
+        toast("Pedal not in the list? Disconnect it in the iPad's Settings › Bluetooth (tap ⓘ › Disconnect), then try again.", "", 8000);
+        return;
+      }
       toast(e.message || String(e), "error");
     }
   }
@@ -2303,10 +2353,10 @@ function isoNow() {
   $("chanSel").value = String(settings.channel);
   $("chanSel").addEventListener("change", () => { settings.channel = Number($("chanSel").value); saveSettings(); });
   function showConn(kind, text) { $("conn").dataset.c = kind; $("connText").textContent = text; }
-  function toast(text, level) {
+  function toast(text, level, ms) {
     const t = $("toast");
     t.textContent = text; t.className = "show " + (level || "");
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.className = ""), 3500);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.className = ""), ms || 3500);
   }
 
   // ---- render
@@ -2517,7 +2567,11 @@ function isoNow() {
     $("songBank").appendChild(o);
   }
   $("songTitle").addEventListener("input", renderPreviews);
-  $("songBank").addEventListener("change", renderPreviews);
+  const toneBtnText = () => `Load tone & sections into U${String($("songBank").value || 1).padStart(2, "0")}`;
+  $("songBank").addEventListener("change", () => {
+    renderPreviews();
+    document.querySelectorAll(".tone-load").forEach((bt) => (bt.textContent = toneBtnText()));
+  });
 
   $("songImportBtn").addEventListener("click", () => $("importFile").click());
   $("buildSong").addEventListener("click", () => {
@@ -2555,7 +2609,7 @@ function isoNow() {
         ${song.notes ? `<details><summary>Tone notes</summary><p>${esc(song.notes)}</p></details>` : ""}
         <div class="bk-actions" style="margin-top:10px"></div>`;
       card.querySelector(".bk-actions").append(
-        mkBtn(song.tone ? "Load tone & sections" : "Load into builder", "primary", () => loadSong(song)),
+        Object.assign(mkBtn(song.tone ? toneBtnText() : "Load into builder", "primary", () => loadSong(song)), { className: "btn primary" + (song.tone ? " tone-load" : "") }),
         mkBtn("Delete", "", () => { if (confirm("Delete this recipe?")) send({ cmd: "delete_song", file: song.file }); }),
       );
       box.appendChild(card);
@@ -2565,10 +2619,11 @@ function isoNow() {
   function loadSong(song) {
     if (song.tone) {
       if (state.connection === "disconnected") { toast("Connect to the pedal first", "error"); return; }
-      const msg = `Load the “${song.title}” tone into the patch you're on (${state.label})?\n\nIts effects, settings, order, tempo and name are replaced so you can hear it. Nothing is saved until you tap Save or build the song bank.` +
-        (state.dirty ? "\n\nUnsaved edits to this patch will be lost." : "");
+      const bank = Number($("songBank").value), b2 = String(bank).padStart(2, "0"), first = (bank - 1) * 4;
+      const msg = `Load the “${song.title}” tone into bank U${b2}?\n\nThe pedal switches to U${b2}-1 and you hear the tone there, so you can try it and adjust it. Nothing in the bank is saved until you tap Build song bank, which shows what it will replace first.` +
+        (state.dirty && state.memory !== first ? `\n\nUnsaved edits to ${state.label} will be lost.` : state.dirty ? "\n\nUnsaved edits to this patch will be lost." : "");
       if (!confirm(msg)) return;
-      send({ cmd: "load_tone", file: song.file });
+      send({ cmd: "load_tone", file: song.file, memory: first });
     }
     $("songTitle").value = (song.title || "").slice(0, 16);
     builder = (song.sections || []).slice(0, 4).map((x) => ({ name: x.name, offset: Number(x.level_offset || 0), on: null,
@@ -2580,7 +2635,16 @@ function isoNow() {
     if (!song.tone) toast("Loaded. Check the effects, then build.");
   }
 
+  let wakeLock = null;
+  async function keepAwake(on) {
+    try {
+      if (on && !wakeLock && navigator.wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => (wakeLock = null)); }
+      else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+    } catch (e) { /* not supported or not allowed: the note on the Backups page covers it */ }
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && state.job) keepAwake(true); });
   function renderJob(job) {
+    keepAwake(!!job);
     $("jobBox").classList.toggle("hidden", !job);
     $("songJobBox").classList.toggle("hidden", !job);
     $("buildSong").disabled = !!job;
@@ -2600,7 +2664,8 @@ function isoNow() {
       card.className = "card";
       const when = b.created ? b.created.replace("T", " ").slice(0, 16) : "";
       const title = b.kind === "bank" ? (b.name || `All ${b.count} patches`) : (b.name || "Untitled patch");
-      const meta = b.kind === "bank" ? when : `From ${esc(b.source || "?")} · ${when}`;
+      const meta = b.partial ? `Stopped part-way: ${b.count} of 200 patches read · ${when}`
+        : b.kind === "bank" ? when : `From ${esc(b.source || "?")} · ${when}`;
       card.innerHTML = `<div class="bk-title">${esc(title)}</div><div class="bk-meta">${meta}</div>
         <div class="bk-actions" style="margin-top:10px"></div>`;
       const actions = card.querySelector(".bk-actions");
@@ -2615,6 +2680,10 @@ function isoNow() {
           if (confirm(`Overwrite ${label(t)} on the pedal with “${title}”?`)) send({ cmd: "restore", file: b.file, target: t });
         });
         actions.append(sel, go);
+      } else if (b.partial) {
+        const go = mkBtn(`Continue backup from ${label(Number(b.next))}`, "primary", () => send({ cmd: "backup_all", resume: b.file }));
+        go.disabled = !!s.job || s.connection === "disconnected";
+        actions.append(go);
       } else {
         actions.append(mkBtn(b.count >= 200 ? "Restore all" : `Restore ${b.count} patches`, "primary", () => {
           const msg = b.count >= 200 ? "Overwrite ALL 200 user patches on the pedal with this backup? This takes about 10 minutes."
