@@ -1340,6 +1340,11 @@ class Controller {
     if (pedal !== null) {
       await this.disableAssigns(G.SRC_EXP1);
       await this.writeChecked(T + G.OFS_COMMON + G.COMMON_EXP1_FUNC, [pedal], "pedal");
+      if (pedal === 3) {
+        await this.disableAssigns(G.SRC_EXP1_SW);
+        await this.writeChecked(T + G.OFS_COMMON + G.COMMON_EXP1SW_FUNC, [TOE_PFX], "toe switch");
+        await this.writeChecked(T + G.OFS_COMMON + G.COMMON_EXP1SW_MODE, [0], "toe switch mode");
+      }
     }
     this.dirty = true; this.raw = null; this.fx = null;
     await this.loadPatch();
@@ -1643,8 +1648,31 @@ class Controller {
     if (Number(value)) await this.disableAssigns(src);
     await this.setCommon(ofs, value, "pedal");
     const r = await this.ensurePedalBlocks(Controller.pedalNeeds(kind, value));
+    let flip = "";
+    if (which !== "exp2" && FLIP_MODES.includes(Number(value))) flip = await this.setupFlip();
     await this.loadEditor();
-    return pedalMsg("Pedal updated", r);
+    return pedalMsg("Pedal updated", r) + flip;
+  }
+
+  // Volume <-> wah on one button: the toe switch turns the wah block on and off; while the wah
+  // is off the pedal is volume. Start with the wah off so the patch opens as a volume pedal.
+  async setupFlip() {
+    const T = G.TEMP_BASE;
+    let note = "";
+    const toe = (await this.read(T + G.OFS_COMMON + G.COMMON_EXP1SW_FUNC, 1))[0];
+    if (toe !== TOE_PFX) {
+      await this.disableAssigns(G.SRC_EXP1_SW);
+      await this.setCommon(G.COMMON_EXP1SW_FUNC, TOE_PFX, "toe switch");
+      await this.setCommon(G.COMMON_EXP1SW_MODE, 0, "toe switch mode");
+      note = toe ? ` The toe switch now flips between volume and wah (it was ${titleWord(G.SW_FUNCS[toe] || "set")}).` : " The toe switch now flips between volume and wah.";
+    }
+    const wah = (this.blocks || []).find((b) => PEDAL_TYPES.includes(b.name.replace(/ \d+$/, "")));
+    if (wah && wah.on) {
+      await this.write(G.fxAddr(T, wah.slot) + 1, [0]);
+      this.dirty = true;
+      await this.loadPatch();
+    }
+    return note || " Press the toe switch to flip between volume and wah.";
   }
 
   async disableAssigns(source) {
@@ -1841,11 +1869,14 @@ function applySection(base, title, spec) {
 }
 
 const PEDAL_TYPES = ["WAH", "BASS WAH", "PEDAL BEND", "BASS PEDAL BEND"];
+const FLIP_MODES = [3, 5];   // FV/PEDAL FX, FV+TUNE/PFX: the toe switch flips the pedal between volume and wah
+const TOE_PFX = 12;
+const titleWord = (t) => String(t).toLowerCase().replace(/(^|[\s/])\S/g, (m) => m.toUpperCase());
 const BUSY_BLOCKED = new Set(["add_block", "assign_off", "fx", "fx_param", "level", "program_assign", "save_current", "select",
   "set_exp", "set_name", "set_toe", "set_type", "step", "use_patch_pedal", "write_raw"]);
 function pedalMsg(head, r) {
-  if (r.note) return `${head}. ${r.note}`;
-  return r.added.length ? `${head}, and added ${r.added.join(" and ")} so it works (not saved yet)` : head;
+  if (r.note) return `${head}. ${r.note}.`;
+  return (r.added.length ? `${head}, and added ${r.added.join(" and ")} so it works (not saved yet)` : head) + ".";
 }
 
 // chain: efct[0x0C] = top item, efct[0x0D + n] = next item of n (stored +1; 0 = end)
@@ -2796,9 +2827,9 @@ function isoNow() {
   const EXP_MODES = [
     [1, "Volume"],
     [2, "Wah / pedal effect"],
-    [3, "Volume, toe switch flips to wah / pedal effect"],
+    [3, "Volume or wah: toe switch flips between them"],
     [4, "Volume, tuner at heel"],
-    [5, "Volume + tuner, toe switch flips to wah / pedal effect"],
+    [5, "Volume (tuner at heel) or wah: toe switch flips"],
     ["custom", "Control an effect setting…"],
     [0, "Nothing"],
   ];
