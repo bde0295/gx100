@@ -8,6 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="GX-100">
 <meta name="theme-color" content="#0e0f11">
+<meta name="gx-version" content="2026-11-29 21:43">
 <title>GX-100 Controller</title>
 <script>
 /* targets.js */
@@ -1522,8 +1523,7 @@ class Controller {
     if (!from.length || from.length !== to.length) throw new Error("Nothing to restore");
     from.forEach((i) => { if (!list[i]) throw new Error("That patch isn't in the backup"); checkSections(list[i].sections); });
     to.forEach((n) => { if (!(n >= 0 && n < G.USER_MEMORIES)) throw new Error("Pick user patches (U01-1 to U50-4)"); });
-    const label = to.length === 1 ? `Restore ${G.memoryLabel(to[0])}`
-      : `Restore bank U${String(Math.floor(to[0] / 4) + 1).padStart(2, "0")}`;
+    const label = to.length === 1 ? `Restore ${G.memoryLabel(to[0])}` : `Restore ${to.length} patches`;
     const total = to.length * 2;
     const orig = [];
     for (let i = 0; i < to.length; i++) {
@@ -1540,7 +1540,7 @@ class Controller {
     this.undo = { file: before, label };
     this.peek = null;
     await this.reloadIfAffected(to);
-    return `${label} done`;
+    return `${label} done. Undo is on Organize patches.`;
   }
 
   async undoReorganize() {
@@ -2059,6 +2059,22 @@ function isoNow() {
   .bk-actions .btn, .bk-actions select { height: 40px; font-size: 14px; }
   .bk-actions select { flex: 1 1 100%; }
   .bk-actions .btn { flex: 1 1 0; justify-content: center; }
+  .rs { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .rs-tools { display: flex; gap: 8px; }
+  .rs-tools input { flex: 1; min-width: 0; }
+  .rs-tools .btn { height: 40px; font-size: 14px; }
+  .rs-list { max-height: 50vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; }
+  .rs-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-top: 1px solid var(--line); cursor: pointer; }
+  .rs-row:first-child { border-top: 0; }
+  .rs-row input { width: 22px; height: 22px; flex: none; accent-color: var(--accent); }
+  .rs-row .no { color: var(--muted); font-size: 13px; width: 48px; flex: none; }
+  .rs-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rs-row .now { color: var(--muted); font-size: 12px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rs-bank { padding: 6px 10px; font-size: 12px; color: var(--muted); background: rgba(255,255,255,.03); border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  .rs-bank:first-child { border-top: 0; }
+  .rs-bank input { width: 18px; height: 18px; accent-color: var(--accent); }
+  details.safety > summary { cursor: pointer; color: var(--muted); font-size: 14px; padding: 4px 0; }
+  details.safety[open] > summary { margin-bottom: 10px; }
   .link { color: var(--muted); font-size: 14px; background: none; border: 0; padding: 0 6px; }
   .progress { height: 8px; border-radius: 99px; background: var(--panel2); overflow: hidden; margin-top: 10px; }
   .progress div { height: 100%; background: var(--accent); width: 0; transition: width .3s; }
@@ -2218,6 +2234,8 @@ function isoNow() {
   }
   #toast.show { opacity: 1; }
   #toast.error { border-color: var(--bad); }
+  .update-banner { display: flex; align-items: center; gap: 10px; font-size: 14px; border: 1px solid var(--accent); border-radius: 10px; padding: 8px 12px; }
+  .update-banner span { flex: 1; }
   footer { margin-top: auto; text-align: center; color: var(--muted); font-size: 12px; }
   .hidden { display: none !important; }
   @media (min-width: 600px) { .grid { grid-template-columns: repeat(4, 1fr); } }
@@ -2234,6 +2252,7 @@ function isoNow() {
     <button class="pill" id="conn" data-c="disconnected"><span class="dot"></span><span id="connText">Not connected</span></button>
   </header>
 
+  <div class="update-banner hidden" id="updateBanner"><span id="updateText">A newer version is on GitHub.</span><button class="btn primary" id="updateBtn">Reload</button></div>
   <div class="demo-banner hidden" id="demoBanner">Preview with a simulated GX-100. Nothing here talks to your pedal.</div>
 
   <!-- ============ CONNECT ============ -->
@@ -2408,16 +2427,12 @@ function isoNow() {
         <input type="text" id="libSearch" placeholder="Find a patch" autocomplete="off">
         <button class="btn" id="libLoad">Refresh</button>
       </div>
-      <div class="row" style="margin-top:10px">
-        <button class="btn wide" id="libBackupAll">Back up all</button>
-        <button class="btn wide" id="libRestoreAll">Restore all…</button>
-      </div>
       <div id="libJob" class="hidden">
         <div class="progress"><div id="libJobBar"></div></div>
         <div class="bk-meta" id="libJobText"></div>
       </div>
       <p class="note" style="margin-bottom:0">Tap a patch, then tap the slot where it should go. <b>Swap</b> trades the two places. <b>Move</b> puts it there and shifts the patches in between by one. <b>Copy</b> puts a copy there and leaves the original where it is. A backup of every patch it changes is saved first, so you can undo.</p>
-      <p class="note" style="margin-bottom:0">To back up or restore one patch, tap it. For a whole bank, tap the bank name on the left (U01, U02…).</p>
+      <p class="note" style="margin-bottom:0">To swap, move or copy a whole bank, tap the bank name on the left (U01, U02…). Backups are on the Backups page.</p>
     </section>
     <section id="libGrid"></section>
     <div class="libbar hidden" id="libBar">
@@ -2457,8 +2472,11 @@ function isoNow() {
   <div id="tab-backups" class="hidden" style="flex-direction:column;gap:14px">
     <section class="card">
       <div class="row">
-        <button class="btn wide primary" id="bkCurrent">Back up current</button>
-        <button class="btn wide" id="bkAll">Back up all</button>
+        <button class="btn wide primary" id="bkAll">Back up all patches</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn wide" id="importBtn">Import a backup file</button>
+        <button class="btn wide" id="exportAll">Export all backups</button>
       </div>
       <div id="jobBox" class="hidden">
         <div class="progress"><div id="jobBar"></div></div>
@@ -2466,15 +2484,17 @@ function isoNow() {
       </div>
     </section>
 
-    <h2>Saved on this device</h2>
+    <h2>Your backups</h2>
     <section id="backupList" class="backup"></section>
+    <details class="safety hidden" id="safetyBox">
+      <summary id="safetySum">Automatic safety copies</summary>
+      <p class="note" style="margin-top:0">Saved by the app before Organize patches, Setup song or a restore changed patches. Undo uses these. You can restore from them too.</p>
+      <section id="safetyList" class="backup"></section>
+    </details>
 
     <section class="card">
-      <div class="row">
-        <button class="btn wide" id="importBtn">Import a backup or song file</button>
-      </div>
-      <input type="file" id="importFile" accept=".json,application/json,text/plain" class="hidden">
-      <p class="note" id="storeNote">Backups are kept in this browser on this device. Export them to Files or iCloud Drive to keep a safe copy. Restoring overwrites the chosen user patch on the pedal.</p>
+      <input type="file" id="importFile" accept=".json,application/json,text/plain" multiple class="hidden">
+      <p class="note" id="storeNote">Backups are kept in this browser on this device. Use <b>Save to file</b> on a backup, or <b>Export all backups</b>, to keep a safe copy in Files or iCloud Drive. <b>Import a backup file</b> brings one back (also song recipe files). Restoring overwrites the chosen user patches on the pedal.</p>
     </section>
 
     <h2>Settings</h2>
@@ -2484,6 +2504,10 @@ function isoNow() {
         <select id="chanSel"></select>
       </div>
       <div class="row" style="margin-top:12px"><button class="btn wide" id="disconnectBtn">Disconnect</button></div>
+      <div class="row" style="margin-top:12px;align-items:center">
+        <span class="bk-meta" style="flex:1;white-space:nowrap">Version <b id="appVersion"></b></span>
+        <button class="btn" id="checkUpdate">Check for update</button>
+      </div>
     </section>
   </div>
 
@@ -2584,8 +2608,8 @@ function isoNow() {
     $("foot").textContent = s.connection === "demo" ? "Demo mode with a simulated pedal"
       : on ? `Connected to ${s.port}` : "Not connected";
     $("storeNote").textContent = s.persistent
-      ? "Backups are kept in this browser on this device. Export them to Files or iCloud Drive to keep a safe copy. Restoring overwrites the chosen user patch on the pedal."
-      : "This browser isn't keeping storage (private mode?), so backups last only until the page closes. Export them to Files.";
+      ? "Backups are kept in this browser on this device. Use Save to file on a backup, or Export all backups, to keep a safe copy in Files or iCloud Drive. Import a backup file brings one back (also song recipe files). Restoring overwrites the chosen user patches on the pedal."
+      : "This browser isn't keeping storage (private mode?), so backups last only until the page closes. Use Export all backups to save them to Files.";
 
     $("label").textContent = s.label;
     $("name").textContent = s.name || "";
@@ -2594,7 +2618,7 @@ function isoNow() {
     renderButtons(s.buttons || [], prev);
     renderSlider(s);
     renderLevel(s);
-    const namesKey = JSON.stringify([s.library ? s.library.names : null, s.names]);
+    const namesKey = JSON.stringify([s.library ? s.library.names : null, s.names]);  // also re-renders the restore picker
     if (!prev || JSON.stringify(prev.songs) !== JSON.stringify(s.songs) || namesKey !== lastNamesKey) { lastNamesKey = namesKey; renderSongs(s.songs || []); }
     const blockKey = (s.blocks || []).map((b) => b.slot + b.name).join("|");
     renderJob(s.job);
@@ -2604,7 +2628,8 @@ function isoNow() {
     renderGenTiles(s);
     renderFx(s);
     if (!prev || JSON.stringify(prev.backups) !== JSON.stringify(s.backups) ||
-        prev.memory !== s.memory || !!prev.job !== !!s.job) renderBackups(s.backups || [], s);
+        prev.memory !== s.memory || !!prev.job !== !!s.job || prev.connection !== s.connection ||
+        JSON.stringify(prev.peek) !== JSON.stringify(s.peek) || namesKey !== lastBkNames) { lastBkNames = namesKey; renderBackups(s.backups || [], s); }
   }
 
   function renderBlocks(blocks) {
@@ -2807,55 +2832,163 @@ function isoNow() {
     $("songJobBox").classList.toggle("hidden", !job);
     document.querySelectorAll("#songList .card").forEach((c) => c._refresh && c._refresh());
     if (job) { $("songJobBar").style.width = `${Math.round(100 * job.done / Math.max(1, job.total))}%`; $("songJobText").textContent = job.message; }
-    $("bkCurrent").disabled = $("bkAll").disabled = !!job;
+    $("bkAll").disabled = !!job || !state || state.connection === "disconnected";
     if (!job) return;
     $("jobBar").style.width = `${Math.round(100 * job.done / Math.max(1, job.total))}%`;
     $("jobText").textContent = job.message;
   }
 
+  // Backups page: full backups up top; the automatic "Before: …" copies (and older patch/bank
+  // backups) tucked away below. Restore opens a picker to choose which patches go back.
+  let lastBkNames = "", restoreOpen = null, restoreSel = new Set(), restoreQ = "", restoreTo = null;
+  const isFull = (b) => b.kind === "bank" && !/^Before/.test(b.name || "") && (b.count >= 200 || b.partial || !b.name);
   function renderBackups(list, s) {
-    const box = $("backupList");
-    if (!list.length) { box.innerHTML = '<div class="empty">No backups yet.</div>'; return; }
-    box.innerHTML = "";
-    list.forEach((b) => {
-      const card = document.createElement("div");
-      card.className = "card";
-      const when = b.created ? b.created.replace("T", " ").slice(0, 16) : "";
-      const title = b.kind === "bank" ? (b.name || `All ${b.count} patches`) : (b.name || "Untitled patch");
-      const meta = b.partial ? `Stopped part-way: ${b.count} of 200 patches read · ${when}`
-        : b.kind === "bank" ? when : `From ${esc(b.source || "?")} · ${when}`;
-      card.innerHTML = `<div class="bk-title">${esc(title)}</div><div class="bk-meta">${meta}</div>
-        <div class="bk-actions" style="margin-top:10px"></div>`;
-      const actions = card.querySelector(".bk-actions");
+    const full = list.filter(isFull), other = list.filter((b) => !isFull(b));
+    if (restoreOpen && !list.some((b) => b.file === restoreOpen)) restoreOpen = null;
+    const fill = (box, items, empty) => {
+      box.innerHTML = items.length ? "" : `<div class="empty">${empty}</div>`;
+      items.forEach((b) => box.appendChild(backupCard(b, s)));
+    };
+    fill($("backupList"), full, "No backups yet. Tap <b>Back up all patches</b>.");
+    fill($("safetyList"), other, "");
+    $("safetyBox").classList.toggle("hidden", !other.length);
+    $("safetySum").textContent = `Automatic safety copies (${other.length})`;
+    if (restoreOpen && other.some((b) => b.file === restoreOpen)) $("safetyBox").open = true;
+  }
 
-      if (b.kind === "patch") {
-        const sel = document.createElement("select");
-        sel.dataset.prefix = "Restore to ";
-        patchOptions(sel, 200);
-        sel.value = (s.memory !== null && s.memory < 200) ? s.memory : 0;
-        const go = mkBtn("Restore", "primary", () => {
-          const t = Number(sel.value);
-          if (confirm(`Overwrite ${label(t)} on the pedal with “${title}”?`)) send({ cmd: "restore", file: b.file, target: t });
-        });
-        actions.append(sel, go);
-      } else if (b.partial) {
-        const go = mkBtn(`Continue backup from ${label(Number(b.next))}`, "primary", () => send({ cmd: "backup_all", resume: b.file }));
-        go.disabled = !!s.job || s.connection === "disconnected";
-        actions.append(go);
-      } else {
-        actions.append(mkBtn(b.count >= 200 ? "Restore all" : `Restore ${b.count} patches`, "primary", () => {
-          const msg = b.count >= 200 ? "Overwrite ALL 200 user patches on the pedal with this backup? This takes about 10 minutes."
-            : `Put these ${b.count} patches back into their original slots on the pedal?`;
-          if (confirm(msg)) send({ cmd: "restore_bank", file: b.file });
-        }));
+  function backupCard(b, s) {
+    const card = document.createElement("div");
+    card.className = "card";
+    const when = b.created ? b.created.replace("T", " ").slice(0, 16) : "";
+    const title = b.kind === "bank" ? (b.name || `All ${b.count} patches`) : (b.name || "Untitled patch");
+    const meta = b.partial ? `Stopped part-way: ${b.count} of 200 patches read · ${when}`
+      : b.kind === "bank" ? `${b.count} patch${b.count === 1 ? "" : "es"} · ${when}` : `From ${esc(b.source || "?")} · ${when}`;
+    card.innerHTML = `<div class="bk-title">${esc(title)}</div><div class="bk-meta">${meta}</div>
+      <div class="bk-actions" style="margin-top:10px"></div>`;
+    const actions = card.querySelector(".bk-actions");
+    const off = !!s.job || s.connection === "disconnected";
+    if (b.partial) {
+      const go = mkBtn(`Continue backup from ${label(Number(b.next))}`, "primary", () => send({ cmd: "backup_all", resume: b.file }));
+      go.disabled = off;
+      actions.append(go);
+    }
+    const open = restoreOpen === b.file;
+    if (!open) {
+      const r = mkBtn("Restore…", b.partial || !isFull(b) ? "" : "primary", () => {
+        restoreOpen = b.file; restoreSel = new Set(); restoreQ = ""; restoreTo = null;
+        send({ cmd: "peek_backup", file: b.file }); renderBackups(state.backups || [], state);
+      });
+      r.disabled = off;
+      actions.append(r);
+    }
+    actions.append(
+      mkBtn("Save to file", "", () => exportBackup(b.file)),
+      mkBtn("Delete", "", () => { if (confirm("Delete this backup from this device?")) send({ cmd: "delete_backup", file: b.file }); }),
+    );
+    actions.querySelectorAll("button").forEach((x) => { if (s.job) x.disabled = true; });
+    if (open) card.appendChild(restorePicker(b, s));
+    return card;
+  }
+
+  function restorePicker(b, s) {
+    const box = document.createElement("div"); box.className = "rs";
+    const peek = s.peek && s.peek.file === b.file ? s.peek.patches : null;
+    const close = () => { restoreOpen = null; send({ cmd: "peek_backup", file: "" }); renderBackups(state.backups || [], state); };
+    if (!peek) { box.innerHTML = '<div class="bk-meta">Reading the backup…</div>'; return box; }
+    const now = (n) => { const k = knownName(n); return k === null ? null : k || "—"; };
+    const btns = document.createElement("div"); btns.className = "bk-actions";
+    const go = mkBtn("", "primary", () => {});
+    const unsavedHit = (to) => state.dirty && to.includes(state.memory) && !confirm("Unsaved edits to the patch you're playing will be lost. Continue?");
+    const mins = (n) => Math.max(1, Math.round(n * 8 / 60));
+
+    // a single-patch backup: pick the slot it goes into
+    if (peek.length === 1 && (peek[0].memory === null || peek[0].memory === undefined || b.kind === "patch")) {
+      const p = peek[0];
+      if (restoreTo === null) restoreTo = p.memory ?? ((s.memory !== null && s.memory < 200) ? s.memory : 0);
+      const sel = document.createElement("select");
+      for (let n = 0; n < 200; n++) { const o = document.createElement("option"); o.value = n; const k = now(n); o.textContent = `Restore to ${label(n)}${k ? " · now: " + k : ""}`; sel.appendChild(o); }
+      sel.value = restoreTo;
+      sel.addEventListener("change", () => { restoreTo = Number(sel.value); });
+      box.innerHTML = `<div class="bk-meta">“${esc(p.name || "(no name)")}” replaces the patch you pick. What's there now is saved first, so you can undo.</div>`;
+      box.appendChild(sel);
+      go.textContent = "Restore this patch";
+      go.addEventListener("click", () => {
+        const t = restoreTo;
+        if (unsavedHit([t])) return;
+        if (!confirm(`Overwrite ${label(t)} with “${p.name || "(no name)"}”?`)) return;
+        restoreOpen = null; send({ cmd: "restore_into", file: b.file, from: [0], to: [t] });
+      });
+      btns.append(go, mkBtn("Cancel", "", close));
+      box.appendChild(btns);
+      return box;
+    }
+
+    // several patches: tick the ones to put back into their original places
+    const rows = peek.map((p, i) => ({ i, n: Number(p.memory), name: p.name || "" })).filter((r) => r.n >= 0 && r.n < 200);
+    const tools = document.createElement("div"); tools.className = "rs-tools";
+    const q = document.createElement("input"); q.type = "text"; q.placeholder = "Find a patch"; q.autocomplete = "off"; q.value = restoreQ;
+    const visible = () => rows.filter((r) => !restoreQ || r.name.toLowerCase().includes(restoreQ) || label(r.n).toLowerCase().includes(restoreQ));
+    const all = mkBtn("Select all", "", () => { visible().forEach((r) => restoreSel.add(r.i)); sync(); });
+    const none = mkBtn("Clear", "", () => { restoreSel.clear(); sync(); });
+    tools.append(q, all, none);
+    const listBox = document.createElement("div"); listBox.className = "rs-list";
+    const boxes = new Map(), bankBoxes = new Map();
+    let lastBank = -1;
+    rows.forEach((r) => {
+      const bank = Math.floor(r.n / 4);
+      if (bank !== lastBank) {
+        lastBank = bank;
+        const h = document.createElement("label"); h.className = "rs-bank"; h.dataset.bank = bank;
+        h.innerHTML = `<input type="checkbox" aria-label="Whole bank ${bankName(bank)}"><span>Bank ${bankName(bank)}</span>`;
+        const cb = h.querySelector("input");
+        cb.addEventListener("change", () => { rows.filter((x) => Math.floor(x.n / 4) === bank).forEach((x) => (cb.checked ? restoreSel.add(x.i) : restoreSel.delete(x.i))); sync(); });
+        bankBoxes.set(bank, { el: h, cb });
+        listBox.appendChild(h);
       }
-      actions.append(
-        mkBtn("Export", "", () => exportBackup(b.file)),
-        mkBtn("Delete", "", () => { if (confirm("Delete this backup from this device?")) send({ cmd: "delete_backup", file: b.file }); }),
-      );
-      actions.querySelectorAll("button").forEach((x) => (x.disabled = !!s.job));
-      box.appendChild(card);
+      const k = now(r.n);
+      const row = document.createElement("label"); row.className = "rs-row";
+      row.innerHTML = `<input type="checkbox"><span class="no">${label(r.n)}</span><span class="nm">${esc(r.name || "(no name)")}</span>` +
+        (k !== null && k !== (r.name || "—") ? `<span class="now">now: ${esc(k)}</span>` : "");
+      const cb = row.querySelector("input");
+      cb.addEventListener("change", () => { if (cb.checked) restoreSel.add(r.i); else restoreSel.delete(r.i); sync(); });
+      boxes.set(r.i, { el: row, cb, r });
+      listBox.appendChild(row);
     });
+    const note = document.createElement("div"); note.className = "bk-meta";
+    function sync() {
+      const shown = new Set(visible().map((r) => r.i));
+      boxes.forEach(({ el, cb, r }) => { el.style.display = shown.has(r.i) ? "" : "none"; cb.checked = restoreSel.has(r.i); });
+      bankBoxes.forEach(({ el, cb }, bank) => {
+        const inBank = rows.filter((x) => Math.floor(x.n / 4) === bank);
+        el.style.display = inBank.some((x) => shown.has(x.i)) ? "" : "none";
+        const c = inBank.filter((x) => restoreSel.has(x.i)).length;
+        cb.checked = c === inBank.length; cb.indeterminate = c > 0 && c < inBank.length;
+      });
+      const n = restoreSel.size, everything = n === rows.length && rows.length >= 200;
+      go.textContent = n ? `Restore ${n} patch${n === 1 ? "" : "es"}` : "Tick the patches to restore";
+      go.disabled = !n || !!state.job || state.connection === "disconnected";
+      note.textContent = !n ? "Each patch goes back to the slot it came from. Tick a bank name to pick its four patches."
+        : everything ? `All 200 patches go back. Takes about ${mins(200)} minutes. There's no undo for a full restore.`
+        : `They go back to the slots they came from. What's there now is saved first, so you can undo. About ${mins(n * 2)} min.`;
+    }
+    q.addEventListener("input", () => { restoreQ = q.value.trim().toLowerCase(); sync(); });
+    go.addEventListener("click", () => {
+      const picked = rows.filter((r) => restoreSel.has(r.i));
+      if (!picked.length) return;
+      const to = picked.map((r) => r.n);
+      if (unsavedHit(to)) return;
+      if (picked.length === rows.length && rows.length >= 200) {
+        if (!confirm(`Overwrite ALL 200 user patches with this backup? It takes about ${mins(200)} minutes and can't be undone.`)) return;
+        restoreOpen = null; send({ cmd: "restore_bank", file: b.file }); return;
+      }
+      const list = picked.slice(0, 6).map((r) => `${label(r.n)} ← ${r.name || "(no name)"}`).join("\n") + (picked.length > 6 ? `\n…and ${picked.length - 6} more` : "");
+      if (!confirm(`Restore ${picked.length} patch${picked.length === 1 ? "" : "es"}?\n\n${list}`)) return;
+      restoreOpen = null; send({ cmd: "restore_into", file: b.file, from: picked.map((r) => r.i), to });
+    });
+    btns.append(go, mkBtn("Cancel", "", close));
+    box.append(tools, listBox, note, btns);
+    sync();
+    return box;
   }
 
   function mkBtn(text, cls, fn) {
@@ -3672,11 +3805,11 @@ function isoNow() {
   // ---- library
   let libSel = null, libTgt = null, libKey = "";
   // ---- backup / restore from Organize patches
-  let libBank = null, libRest = null;   // libRest: {mode: "patch"|"bank"|"all", target, file, which}
+  let libBank = null;
   const bankName = (b) => `U${String(b + 1).padStart(2, "0")}`;
   let libBankTgt = null;
   function tapBank(b) {
-    libSel = libTgt = null; libRest = null;
+    libSel = libTgt = null;
     if (libBank !== null && b !== libBank && libBankTgt === null) libBankTgt = b;     // second bank: where it goes
     else { libBank = libBank === b ? null : b; libBankTgt = null; }
     libKey = ""; renderLibrary(state);
@@ -3694,94 +3827,6 @@ function isoNow() {
     libBank = libBankTgt = null; libKey = "";
     send({ cmd: `${kind}_bank`, a, b });
   }
-  function openRestore(mode, target) {
-    libRest = { mode, target, file: "", which: "" }; libKey = ""; renderLibrary(state);
-  }
-  function backupLine(b) {
-    const when = (b.created || "").slice(0, 16).replace("T", " ");
-    const what = b.count === 1 ? "1 patch" : `${b.count} patches`;
-    return `${b.name || b.file.replace(/\.json$/, "")} · ${what}${when ? " · " + when : ""}`;
-  }
-  function restoreChoices(s) {
-    const all = s.backups || [];
-    if (libRest.mode === "patch") return all;
-    if (libRest.mode === "bank") return all.filter((b) => b.count >= 2);
-    return all.filter((b) => b.kind === "bank" && b.count >= 200);
-  }
-  function renderRestoreBar(s, bar, btns) {
-    const r = libRest, txt = $("libBarText");
-    const head = r.mode === "patch" ? `Restore into ${slotLabel(r.target)}`
-      : r.mode === "bank" ? `Restore into bank ${bankName(r.target)}` : "Restore all patches";
-    txt.innerHTML = `<b>${esc(head)}</b>`;
-    const list = restoreChoices(s);
-    if (!list.length) {
-      txt.innerHTML += `<br><span class="note">${r.mode === "all" ? "No full backups yet. Tap Back up all first." : r.mode === "bank" ? "No bank or full backups yet." : "No backups yet."}</span>`;
-      btns.append(mkBtn("Close", "wide", () => { libRest = null; libKey = ""; renderLibrary(state); }));
-      bar.classList.remove("hidden"); return;
-    }
-    const lab = (t) => { const l = document.createElement("span"); l.className = "lr-l"; l.textContent = t; return l; };
-    const fileSel = document.createElement("select"); fileSel.id = "lrFile";
-    fileSel.innerHTML = `<option value="">Choose a backup…</option>` + list.map((b) => `<option value="${esc(b.file)}">${esc(backupLine(b))}</option>`).join("");
-    fileSel.value = r.file;
-    fileSel.addEventListener("change", () => { r.file = fileSel.value; r.which = ""; libKey = ""; send({ cmd: "peek_backup", file: r.file }); renderLibrary(state); });
-    txt.append(lab("Backup"), fileSel);
-    const peek = s.peek && s.peek.file === r.file ? s.peek.patches : null;
-    let plan = null;   // {from:[], to:[], text}
-    if (r.file && r.mode === "patch") {
-      if (!peek) txt.append(lab("Reading the backup…"));
-      else if (peek.length === 1) plan = { from: [0], to: [r.target], text: `“${peek[0].name || "(no name)"}” replaces ${slotLabel(r.target)}.` };
-      else {
-        const w = document.createElement("select"); w.id = "lrWhich";
-        w.innerHTML = peek.map((p, i) => `<option value="${i}">${esc(p.memory != null ? label(p.memory) + " " : "")}${esc(p.name || "(no name)")}</option>`).join("");
-        if (r.which === "") { const same = peek.findIndex((p) => p.memory === r.target); r.which = String(same >= 0 ? same : 0); }
-        w.value = r.which;
-        w.addEventListener("change", () => { r.which = w.value; libKey = ""; renderLibrary(state); });
-        txt.append(lab("Which patch from the backup"), w);
-        const p = peek[Number(r.which)];
-        plan = { from: [Number(r.which)], to: [r.target], text: `“${p.name || "(no name)"}” replaces ${slotLabel(r.target)}.` };
-      }
-    } else if (r.file && r.mode === "bank") {
-      if (!peek) txt.append(lab("Reading the backup…"));
-      else {
-        const banks = [...new Set(peek.filter((p) => p.memory != null).map((p) => Math.floor(p.memory / 4)))].sort((a, b) => a - b);
-        if (!banks.length) txt.append(lab("This backup has no bank positions to restore from."));
-        else {
-          if (r.which === "" || !banks.includes(Number(r.which))) r.which = String(banks.length === 1 ? banks[0] : banks.includes(r.target) ? r.target : banks[0]);
-          if (banks.length > 1) {
-            const w = document.createElement("select"); w.id = "lrWhich";
-            w.innerHTML = banks.map((b) => `<option value="${b}">Bank ${bankName(b)}: ${esc(peek.filter((p) => p.memory != null && Math.floor(p.memory / 4) === b).map((p) => p.name || "—").join(", "))}</option>`).join("");
-            w.value = r.which;
-            w.addEventListener("change", () => { r.which = w.value; libKey = ""; renderLibrary(state); });
-            txt.append(lab("Which bank from the backup"), w);
-          }
-          const src = Number(r.which), from = [], to = [];
-          peek.forEach((p, i) => { if (p.memory != null && Math.floor(p.memory / 4) === src) { from.push(i); to.push(r.target * 4 + (p.memory % 4)); } });
-          plan = { from, to, text: `${from.length} patch${from.length === 1 ? "" : "es"} from bank ${bankName(src)} replace bank ${bankName(r.target)}.` };
-        }
-      }
-    } else if (r.file && r.mode === "all") {
-      const b = list.find((x) => x.file === r.file);
-      plan = { all: true, text: `Writes all ${b ? b.count : ""} patches back to their places. There's no undo for this, so back up all first if you might want today's patches.` };
-    }
-    if (plan) { const n = document.createElement("span"); n.className = "note"; n.style.display = "block"; n.style.marginTop = "8px"; n.textContent = plan.text + (plan.all ? "" : " What's there now is saved first, so you can undo."); txt.appendChild(n); }
-    const go = mkBtn("Restore", "primary wide", () => {
-      if (!plan) return;
-      if (plan.all) {
-        if (state.dirty && !confirm("Unsaved edits to the patch you're playing will be lost. Continue?")) return;
-        if (!confirm("Overwrite every patch in this backup? This can't be undone.")) return;
-        send({ cmd: "restore_bank", file: r.file });
-      } else {
-        if (state.dirty && plan.to.includes(state.memory) && !confirm("Unsaved edits to the patch you're playing will be lost. Continue?")) return;
-        send({ cmd: "restore_into", file: r.file, from: plan.from, to: plan.to });
-      }
-      libRest = null; libSel = libTgt = libBank = null; libKey = "";
-    });
-    go.disabled = !plan || (plan.from && !plan.from.length);
-    btns.append(go, mkBtn("Cancel", "", () => { libRest = null; libKey = ""; send({ cmd: "peek_backup", file: "" }); renderLibrary(state); }));
-    bar.classList.remove("hidden");
-  }
-
-
   function slotLabel(n) { return `${label(n)} “${(state.library && state.library.names[n]) || "(no name)"}”`; }
 
   function renderLibrary(s, prev) {
@@ -3792,9 +3837,8 @@ function isoNow() {
       $("libJobText").textContent = job.message;
     }
     $("libLoad").disabled = !!job || s.connection === "disconnected";
-    $("libBackupAll").disabled = $("libRestoreAll").disabled = !!job || s.connection === "disconnected";
     const q = $("libSearch").value.trim().toLowerCase();
-    const key = JSON.stringify([s.library, s.memory, s.dirty, s.name, libSel, libTgt, q, !!job, s.undo, s.connection, libBank, libBankTgt, libRest, s.peek, (s.backups || []).map((b) => b.file)]);
+    const key = JSON.stringify([s.library, s.memory, s.dirty, s.name, libSel, libTgt, q, !!job, s.undo, s.connection, libBank, libBankTgt]);
     if (key === libKey) return;
     libKey = key;
 
@@ -3832,7 +3876,6 @@ function isoNow() {
     const bar = $("libBar"), btns = $("libBarBtns");
     btns.innerHTML = "";
     if (s.job) { bar.classList.add("hidden"); return; }
-    if (libRest) { renderRestoreBar(s, bar, btns); return; }
     if (libSel !== null && libTgt !== null) {
       const n = libSel < libTgt ? libTgt - libSel + 1 : libSel - libTgt + 1;
       $("libBarText").innerHTML = `${esc(slotLabel(libSel))} and ${esc(slotLabel(libTgt))}<br><span class="note">Swap changes 2 patches. Move changes ${n}. Copy replaces ${esc(slotLabel(libTgt))}.</span>`;
@@ -3848,9 +3891,7 @@ function isoNow() {
         if (state.memory !== n) send({ cmd: "select", memory: n });
         showTab(edit ? "edit" : "play");
       };
-      btns.append(mkBtn("Open", "wide first-row", () => openPatch(false)), mkBtn("Edit patch", "primary wide first-row", () => openPatch(true)),
-        mkBtn("Back up", "wide", () => { clearSel(); send({ cmd: "backup_patch", memory: n }); }),
-        mkBtn("Restore…", "wide", () => openRestore("patch", n)), mkBtn("Cancel", "", clearSel));
+      btns.append(mkBtn("Open", "wide", () => openPatch(false)), mkBtn("Edit patch", "primary wide", () => openPatch(true)), mkBtn("Cancel", "", clearSel));
       bar.classList.remove("hidden");
     } else if (libBank !== null && libBankTgt !== null) {
       const a = libBank, t = libBankTgt, span = Math.abs(a - t) + 1;
@@ -3861,8 +3902,7 @@ function isoNow() {
     } else if (libBank !== null) {
       const b = libBank;
       $("libBarText").innerHTML = `Bank ${bankName(b)} selected (${label(b * 4)} to ${label(b * 4 + 3)}).<br><span class="note">To <b>swap, move or copy</b> the whole bank, tap another bank name.</span>`;
-      btns.append(mkBtn("Back up", "wide", () => { libBank = null; libKey = ""; send({ cmd: "backup_bank", bank: b }); }),
-        mkBtn("Restore…", "wide", () => openRestore("bank", b)), mkBtn("Cancel", "", () => { libBank = null; libKey = ""; renderLibrary(state); }));
+      btns.append(mkBtn("Cancel", "", () => { libBank = null; libKey = ""; renderLibrary(state); }));
       bar.classList.remove("hidden");
     } else if (s.undo) {
       $("libBarText").textContent = `Last change: ${s.undo}`;
@@ -3872,13 +3912,13 @@ function isoNow() {
   }
 
   function tapSlot(n) {
-    libBank = libBankTgt = null; libRest = null;
+    libBank = libBankTgt = null;
     if (libSel === null) libSel = n;
     else if (n === libSel) { libSel = null; libTgt = null; }
     else libTgt = n;
     libKey = ""; renderLibrary(state);
   }
-  function clearSel() { libSel = libTgt = null; libRest = null; libKey = ""; renderLibrary(state); }
+  function clearSel() { libSel = libTgt = null; libKey = ""; renderLibrary(state); }
 
   function doReorg(kind) {
     const a = libSel, b = libTgt;
@@ -3894,8 +3934,6 @@ function isoNow() {
   }
 
   $("libLoad").addEventListener("click", () => send({ cmd: "load_library" }));
-  $("libBackupAll").addEventListener("click", () => send({ cmd: "backup_all" }));
-  $("libRestoreAll").addEventListener("click", () => { libSel = libTgt = libBank = null; openRestore("all", null); });
   $("libSearch").addEventListener("input", () => { libKey = ""; renderLibrary(state); });
 
   // ---- play controls
@@ -3929,15 +3967,31 @@ function isoNow() {
   });
 
   // ---- patches controls
-  $("bkCurrent").addEventListener("click", () => send({ cmd: "backup_current" }));
   $("bkAll").addEventListener("click", () => {
-    if (confirm("Read all 200 user patches from the pedal? This takes about 10 minutes.")) send({ cmd: "backup_all" });
+    if (confirm("Back up all 200 user patches? It takes 10–15 minutes over Bluetooth. Keep this app in front until it finishes.")) send({ cmd: "backup_all" });
   });
   $("importBtn").addEventListener("click", () => $("importFile").click());
+  // every backup at once: the share sheet takes several files (Save to Files / iCloud Drive)
+  $("exportAll").addEventListener("click", async () => {
+    if (window.GX_DEMO) { toast("Export saves to Files on your iPad. It's turned off in this preview."); return; }
+    const list = (state.backups || []);
+    if (!list.length) { toast("No backups yet. Tap Back up all first."); return; }
+    try {
+      const files = [];
+      for (const b of list) files.push(new File([JSON.stringify(await ctl.loadBackup(b.file))], b.file, { type: "application/json" }));
+      if (navigator.canShare && navigator.canShare({ files })) { await navigator.share({ files, title: "GX-100 backups" }); return; }
+      for (const b of list) { await exportBackup(b.file); await new Promise((r) => setTimeout(r, 400)); }
+    } catch (e) { if (e.name !== "AbortError") toast("Couldn't export: " + e.message, "error"); }
+  });
   $("importFile").addEventListener("change", async (e) => {
-    const file = e.target.files[0]; e.target.value = "";
-    if (!file) return;
-    importText(await file.text());
+    const files = [...e.target.files]; e.target.value = "";
+    if (files.length === 1) { importText(await files[0].text()); return; }
+    // several files at once (e.g. everything from Export all backups)
+    let ok = 0, bad = 0;
+    for (const f of files) {
+      try { await ctl.importDoc(JSON.parse(await f.text())); ok++; } catch (err) { bad++; }
+    }
+    toast(`Imported ${ok} file${ok === 1 ? "" : "s"}${bad ? `; ${bad} couldn't be read` : ""}`, bad ? "error" : "");
   });
   $("pasteGo").addEventListener("click", () => { if (importText($("pasteBox").value)) showPaste(false); });
 
@@ -3972,6 +4026,34 @@ function isoNow() {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && ctl.connected) send({ cmd: "refresh" });
   });
+
+  // Version check: the page carries its build time; fetch the copy on GitHub (skipping the cache)
+  // and offer a reload when it's newer. Reload adds ?v=… so Bluefy can't hand back its cached copy.
+  const APP_VERSION = (document.querySelector('meta[name="gx-version"]') || {}).content || "";
+  $("appVersion").textContent = APP_VERSION.startsWith("__") ? "dev" : APP_VERSION;
+  let newerVersion = null, lastCheck = 0;
+  async function checkUpdate(manual) {
+    if (window.GX_DEMO || !/^https?:$/.test(location.protocol)) { if (manual) toast("Update check works on the GitHub copy of the page."); return; }
+    lastCheck = Date.now();
+    try {
+      const r = await fetch(location.origin + location.pathname + "?check=" + Date.now(), { cache: "no-store" });
+      const m = (await r.text()).match(/<meta name="gx-version" content="([^"]+)">/);
+      if (m && m[1] > APP_VERSION) {
+        newerVersion = m[1];
+        $("updateText").textContent = `A newer version (${m[1]}) is on GitHub. You have ${APP_VERSION}.`;
+        $("updateBanner").classList.remove("hidden");
+      } else if (manual) toast(`You have the latest version (${APP_VERSION}).`);
+    } catch (e) { if (manual) toast("Couldn't reach GitHub to check. Are you online?", "error"); }
+  }
+  $("checkUpdate").addEventListener("click", () => checkUpdate(true));
+  $("updateBtn").addEventListener("click", () => {
+    const s = ctl.state();
+    if (s.job) { toast("Wait for the current job to finish, then reload.", "error"); return; }
+    if (s.dirty && !confirm("The current patch has changes that aren't saved. Reload anyway? (The changes stay on the pedal until you change patches, but the app won't show them as unsaved.)")) return;
+    location.replace(location.origin + location.pathname + "?v=" + encodeURIComponent(newerVersion || Date.now()));
+  });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastCheck > 10 * 60 * 1000) checkUpdate(false); });
+  checkUpdate(false);
 
   render(ctl.state());
   if (window.GX_DEMO) {
