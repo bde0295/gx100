@@ -1172,23 +1172,31 @@ class Controller {
   }
 
   async buildSong(cmd) {
-    const bank = Number(cmd.bank);
-    if (!(bank >= 1 && bank <= 50)) throw new Error("Pick a user bank (U01-U50)");
     const specs = cmd.sections.slice(0, 4), title = String(cmd.title || "").trim();
-    if (!specs.length) throw new Error("Switch on at least one section");
-    const first = (bank - 1) * 4;
-    // each section goes into its own slot (0-3); slots switched off in the builder are left alone
-    const dest = specs.map((sp, i) => first + (sp.slot === undefined || sp.slot === null ? i : Number(sp.slot)));
-    if (dest.some((n) => n < first || n > first + 3) || new Set(dest).size !== dest.length) throw new Error("Each section needs its own slot in the bank");
+    if (!specs.length) throw new Error("Pick a patch for at least one part");
+    let dest, bank, first;
+    if (specs.every((sp) => sp.memory !== undefined && sp.memory !== null)) {
+      // each part goes into the user patch chosen for it, anywhere on the pedal
+      dest = specs.map((sp) => Number(sp.memory));
+      if (dest.some((n) => !(n >= 0 && n < G.USER_MEMORIES)) || new Set(dest).size !== dest.length) throw new Error("Each part needs its own user patch");
+      bank = Math.floor(dest[0] / 4) + 1; first = dest[0];
+    } else {
+      bank = Number(cmd.bank);
+      if (!(bank >= 1 && bank <= 50)) throw new Error("Pick a user bank (U01-U50)");
+      first = (bank - 1) * 4;
+      // each section goes into its own slot (0-3); slots switched off in the builder are left alone
+      dest = specs.map((sp, i) => first + (sp.slot === undefined || sp.slot === null ? i : Number(sp.slot)));
+      if (dest.some((n) => n < first || n > first + 3) || new Set(dest).size !== dest.length) throw new Error("Each section needs its own slot in the bank");
+    }
     await this.progress(0, specs.length + 1, "Reading current patch", true);
     const { sections: base } = await this.readPatch(G.TEMP_BASE);
-    const b2 = String(bank).padStart(2, "0"), label = `Song bank “${title}” in U${b2}`;
+    const b2 = String(bank).padStart(2, "0"), label = `Song “${title}” in ${dest.map((n) => G.memoryLabel(n)).join(", ")}`;
     const orig = [];   // keep what's there now so Undo (Organize patches) can put it back
     for (let i = 0; i < specs.length; i++) {
       await this.progress(0, specs.length + 1, `Saving what's in ${G.memoryLabel(dest[i])} first`, true);
       orig.push({ memory: dest[i], ...(await this.readPatch(G.userBase(dest[i]))) });
     }
-    const before = await this.saveBackup(`Before song bank U${b2}`, { format: "gx100-bank-v1", created: isoNow(), name: `Before: ${label}`, patches: orig });
+    const before = await this.saveBackup(`Before song ${title} ${dest.map((n) => G.memoryLabel(n)).join(" ")}`.slice(0, 60), { format: "gx100-bank-v1", created: isoNow(), name: `Before: ${label}`, patches: orig });
     for (let i = 0; i < specs.length; i++) {
       await this.progress(i + 1, specs.length + 1, `Writing ${G.memoryLabel(dest[i])} ${specs[i].name || ""}`);
       const patch = applySection(base, title, specs[i]);
@@ -1198,7 +1206,8 @@ class Controller {
     this.undo = { file: before, label };
     this.memory = null;
     await this.select(dest[0]);
-    const kept = [0, 1, 2, 3].map((k) => first + k).filter((n) => !dest.includes(n));
+    const kept = specs.some((sp) => sp.memory !== undefined && sp.memory !== null) ? []
+      : [0, 1, 2, 3].map((k) => first + k).filter((n) => !dest.includes(n));
     return `Built “${title}” in ${dest.map((n) => G.memoryLabel(n)).join(", ")}.` +
       (kept.length ? ` ${kept.map((n) => G.memoryLabel(n)).join(", ")} ${kept.length > 1 ? "were" : "was"} left as ${kept.length > 1 ? "they were" : "it was"}.` : "") +
       " The old patches were backed up first.";
@@ -1358,8 +1367,41 @@ class Controller {
     await this.loadPatch();
     await this.loadEditor();
     const n = warnings.length;
-    return `Loaded the “${p.title}” tone into ${G.memoryLabel(this.memory)} (not saved yet; Build song bank writes the bank).` +
+    return `Loaded the “${p.title}” tone into ${G.memoryLabel(this.memory)} (not saved yet; Write these patches saves the bank).` +
       (n ? ` ${n} note${n > 1 ? "s" : ""}: ${warnings.slice(0, 3).join("; ")}${n > 3 ? "; …" : ""}` : "");
+  }
+
+  // Write a recipe's parts into the patches picked for them: targets = [{part, memory}].
+  // Full-tone recipes load their tone first (into the first target), simple ones start from the patch you're on.
+  async writeRecipe(file, targets) {
+    const row = await this.store.get("songs", file);
+    if (!row) throw new Error("Recipe not found");
+    const doc = row.doc, secs = doc.sections || [];
+    targets = (targets || []).map((t) => ({ part: Number(t.part), memory: Number(t.memory) }))
+      .filter((t) => secs[t.part] && t.memory >= 0 && t.memory < G.USER_MEMORIES);
+    if (!targets.length) throw new Error("Pick a patch for at least one part");
+    if (new Set(targets.map((t) => t.memory)).size !== targets.length) throw new Error("Two parts are set to the same patch");
+    const clamp = (v) => Math.max(0, Math.min(G.LEVEL_MAX, Math.round(v)));
+    let specs, notes = "";
+    if (doc.format === "gx100-song-v2") {
+      const msg = await this.loadTone(file, targets[0].memory);
+      const m = msg.match(/\(not saved yet[^)]*\)\.?\s*(.*)$/); if (m && m[1]) notes = " " + m[1];
+      const p = R.plan(doc), at = new Map(p.blocks.map((b, i) => [b.key, i]));
+      const base = p.level !== null ? p.level : this.level;
+      specs = targets.map((t) => {
+        const s = p.sections[t.part];
+        return { memory: t.memory, name: s.name, level: clamp(base + s.level_offset), slots: p.blocks.map((_, i) => i),
+          on: s.on.map((k) => at.get(k)), settings: s.settings.map((x) => ({ slot: at.get(x.key), name: x.name, value: x.value })) };
+      });
+    } else {
+      const blocks = (this.blocks || []).filter((b) => !b.routing);
+      specs = targets.map((t) => {
+        const s = secs[t.part], want = (s.on || []).map((n) => String(n).toUpperCase());
+        const on = blocks.filter((b) => want.some((n) => b.name.toUpperCase() === n || b.name.toUpperCase().startsWith(n + " "))).map((b) => b.slot);
+        return { memory: t.memory, name: s.name, level: clamp(this.level + Number(s.level_offset || 0)), slots: blocks.map((b) => b.slot), on };
+      });
+    }
+    return (await this.buildSong({ title: doc.title, sections: specs })) + notes;
   }
 
   // names of a few user patches (the song builder shows what a bank holds before overwriting it)
@@ -1785,6 +1827,7 @@ class Controller {
       case "read_names":
         if (this.job) return;   // read again when the job is done
         return this.readNames((cmd.memories || []).map(Number)).catch((e) => this.notify(e.message, "error"));
+      case "write_recipe": return this.runJob("Write song", () => this.writeRecipe(cmd.file, cmd.targets));
       case "load_tone": return this.runJob("Load tone", () => this.loadTone(cmd.file, cmd.memory === undefined ? null : Number(cmd.memory)));
       case "backup_current": return this.runJob("Backup", () => this.backupCurrent());
       case "backup_all": return this.runJob("Backup all", () => this.backupAll(cmd.resume));
@@ -2091,6 +2134,18 @@ function isoNow() {
   .sec-slot .now b { color: var(--text); font-weight: 600; }
   .sec-slot .mv { height: 32px; min-width: 40px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); font-size: 15px; }
   .sec-slot .mv:disabled { opacity: .3; }
+  .bk-actions:has(.recipe-load) { flex-wrap: wrap; }
+  .bk-actions .recipe-load { flex: 1 1 100%; }
+  .parts { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+  .part { border-top: 1px solid var(--line); padding-top: 10px; }
+  .part-top { display: flex; align-items: center; gap: 10px; }
+  .part-top .pname { flex: 0 0 auto; min-width: 72px; font-weight: 700; }
+  .part-top select { flex: 1; min-width: 0; height: 42px; }
+  .part .pinfo { font-size: 12px; color: var(--muted); margin-top: 5px; line-height: 1.4; }
+  .part .pinfo b { color: var(--text); font-weight: 600; }
+  .part .pinfo.dup { color: #ff6b6b; }
+  .fillrow { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--muted); }
+  .fillrow select { flex: 0 0 110px; height: 38px; }
   .libbar .txt { font-size: 14px; line-height: 1.4; }
   .libbar .row .btn { height: 42px; }
   @media (max-width: 560px) { .bank-s { grid-template-columns: repeat(2, 1fr); } }
@@ -2359,21 +2414,9 @@ function isoNow() {
       <div class="bk-meta" id="songJobText"></div>
     </div>
 
-    <h2>Song bank</h2>
-    <section class="card" id="songCard">
-      <p class="note" style="margin-top:0">Starts from the patch you're on now. Writes one patch per section into a bank, with its own name, volume and effects.</p>
-      <div class="row" style="margin-bottom:4px">
-        <input type="text" id="songTitle" maxlength="16" placeholder="Song name">
-        <select id="songBank" style="flex:0 0 96px"></select>
-      </div>
-      <div id="sections"></div>
-      <div id="songWarn" class="warn"></div>
-      <div class="row" style="margin-top:14px">
-        <button class="btn wide primary" id="buildSong">Build song bank</button>
-      </div>
-    </section>
-
-    <h2 id="songsTitle" class="hidden">Song recipes</h2>
+    <h2 id="songsTitle">Song recipes</h2>
+    <p class="note" style="margin:-4px 0 0">Pick a patch for each part of the song, then write them. Ask Claude for a recipe and add it with the button below.</p>
+    <p class="note hidden" id="songsEmpty">No recipes yet.</p>
     <section id="songList" class="backup"></section>
     <div class="row" id="recipeBtns">
       <button class="btn wide" id="pasteOpen">+ Add a song recipe</button>
@@ -2459,7 +2502,7 @@ function isoNow() {
       el.style.display = t === activeTab ? "flex" : "none";
     });
     if (activeTab === "edit") requestEditor(true);
-    if (activeTab === "patches") { namesAsked = ""; maybeReadBankNames(state); }
+    if (activeTab === "patches") needNames(state);
     if (activeTab === "library" && state && !state.library && !state.job && state.connection !== "disconnected") send({ cmd: "load_library" });
     window.scrollTo(0, 0);
   }
@@ -2511,7 +2554,7 @@ function isoNow() {
   // ---- render
   let lastJob = null;
   function render(s) {
-    if (lastJob && !s.job) namesAsked = "";
+    if (lastJob && !s.job) needNames(s);
     lastJob = s.job;
     const prev = state; state = s;
     const names = { wired: "USB MIDI", bluetooth: "Bluetooth", demo: "Demo", disconnected: "Connect" };
@@ -2532,10 +2575,9 @@ function isoNow() {
     renderButtons(s.buttons || [], prev);
     renderSlider(s);
     renderLevel(s);
-    if (!prev || JSON.stringify(prev.songs) !== JSON.stringify(s.songs)) renderSongs(s.songs || []);
+    const namesKey = JSON.stringify([s.library ? s.library.names : null, s.names]);
+    if (!prev || JSON.stringify(prev.songs) !== JSON.stringify(s.songs) || namesKey !== lastNamesKey) { lastNamesKey = namesKey; renderSongs(s.songs || []); }
     const blockKey = (s.blocks || []).map((b) => b.slot + b.name).join("|");
-    if (!prev || blockKey !== (prev.blocks || []).map((b) => b.slot + b.name).join("|")) builderBlocksChanged(s.blocks || []);
-    $("buildSong").disabled = !!s.job || s.level === null;
     renderJob(s.job);
     renderEditor(s, prev);
     renderLibrary(s, prev);
@@ -2608,166 +2650,7 @@ function isoNow() {
     if (!levelDragging && !levelTimer) { $("elevel").value = v ?? 100; $("elevelVal").textContent = v ?? "–"; }
     $("elevel").disabled = $("level").disabled;
     $("saveBtn").disabled = !!s.job || s.memory === null || s.memory >= 200;
-    renderPreviews();
-    maybeReadBankNames(s);
   }
-
-  // ---- song bank builder
-  const DEFAULT_SECTIONS = [
-    { name: "Intro", offset: 0 }, { name: "Verse", offset: 0 },
-    { name: "Chorus", offset: 6 }, { name: "Solo", offset: 12 },
-  ];
-  let builder = DEFAULT_SECTIONS.map((x) => ({ ...x, on: null }));  // on: Set of slots or null = copy patch
-  let builderWants = null;  // effect names from a loaded recipe, matched when blocks arrive
-
-  function fxBlocks() { return ((state && state.blocks) || []).filter((b) => !b.routing); }
-
-  function builderBlocksChanged(blocks) {
-    if (builderWants) applyWants(); else builder.forEach((sec) => (sec.on = null));
-    renderBuilder();
-  }
-
-  function applyWants() {
-    const blocks = fxBlocks(), missing = new Set();
-    builder.forEach((sec, i) => {
-      const want = (sec.want || []).map((n) => n.toUpperCase());
-      sec.on = new Set();
-      want.forEach((n) => {
-        const hit = blocks.filter((b) => b.name.toUpperCase() === n || b.name.toUpperCase().startsWith(n + " "));
-        if (hit.length) hit.forEach((b) => sec.on.add(b.slot)); else missing.add(n);
-      });
-    });
-    $("songWarn").textContent = missing.size
-      ? `Not in this patch: ${[...missing].join(", ")}. Add those effects to the base patch, or they'll be skipped.` : "";
-  }
-
-  function sectionOn(sec) {
-    return sec.on ?? new Set(fxBlocks().filter((b) => b.on).map((b) => b.slot));
-  }
-
-  function renderBuilder() {
-    const box = $("sections"); box.innerHTML = "";
-    builder.forEach((sec, i) => {
-      const el = document.createElement("div"); el.className = "sec" + (sec.skip ? " off" : "");
-      el.innerHTML = `<div class="sec-slot"><span class="now"></span>
-          <button class="mv" aria-label="Move up a slot"${i === 0 ? " disabled" : ""}>↑</button>
-          <button class="mv" aria-label="Move down a slot"${i === builder.length - 1 ? " disabled" : ""}>↓</button></div>
-        <div class="sec-top">
-          <input type="text" maxlength="12" value="${esc(sec.name)}" placeholder="Section ${i + 1}">
-          <div class="stepper"><button>−</button><span></span><button>+</button></div>
-          <span class="writesw" title="Off: this slot in the bank is left as it is">Write <button class="tog${sec.skip ? "" : " on"}" aria-label="Write this patch">${sec.skip ? "Off" : "On"}</button></span>
-        </div>
-        <div class="chips"></div><div class="preview"></div>`;
-      const [up, down] = el.querySelectorAll(".sec-slot .mv");
-      const move = (d) => { const j = i + d; [builder[i], builder[j]] = [builder[j], builder[i]]; renderBuilder(); };
-      up.addEventListener("click", () => move(-1));
-      down.addEventListener("click", () => move(1));
-      const sw = el.querySelector(".writesw .tog");
-      sw.addEventListener("click", () => {
-        sec.skip = !sec.skip; sw.classList.toggle("on", !sec.skip); sw.textContent = sec.skip ? "Off" : "On";
-        el.classList.toggle("off", !!sec.skip); renderPreviews();
-      });
-      const [input] = el.getElementsByTagName("input");
-      input.addEventListener("input", () => { sec.name = input.value; renderPreviews(); });
-      const [minus, plus] = el.querySelectorAll(".stepper button");
-      const val = el.querySelector(".stepper span");
-      const showOffset = () => (val.textContent = (sec.offset > 0 ? "+" : "") + sec.offset);
-      minus.addEventListener("click", () => { sec.offset = Math.max(-50, sec.offset - 2); showOffset(); renderPreviews(); });
-      plus.addEventListener("click", () => { sec.offset = Math.min(50, sec.offset + 2); showOffset(); renderPreviews(); });
-      showOffset();
-      const chips = el.querySelector(".chips");
-      const blocks = fxBlocks();
-      if (!blocks.length) chips.innerHTML = '<span class="note">Waiting for the current patch…</span>';
-      blocks.forEach((b) => {
-        const c = document.createElement("button");
-        c.className = "chip" + (sectionOn(sec).has(b.slot) ? " on" : "");
-        c.textContent = b.name;
-        c.addEventListener("click", () => {
-          const on = new Set(sectionOn(sec));
-          on.has(b.slot) ? on.delete(b.slot) : on.add(b.slot);
-          sec.on = on; c.classList.toggle("on", on.has(b.slot));
-        });
-        chips.appendChild(c);
-      });
-      box.appendChild(el);
-    });
-    renderPreviews();
-  }
-
-  function patchName(title, section) {
-    section = section.trim().slice(0, 12);
-    const room = 16 - section.length - (section && title ? 1 : 0);
-    return `${title.slice(0, Math.max(0, room)).trim()} ${section}`.trim();
-  }
-
-  const titleCase = (t) => String(t).toLowerCase().replace(/(^|[\s/(:-])\S/g, (m) => m.toUpperCase());
-  // a section's setting changes, matched to this patch's blocks by name (like the effect chips)
-  function sectionSettings(sec) {
-    const blocks = fxBlocks(), out = [];
-    (sec.settings || []).forEach((x) => {
-      const n = String(x.fx).toUpperCase().trim();
-      const b = blocks.find((bk) => bk.name.toUpperCase() === n) || blocks.find((bk) => bk.name.toUpperCase().startsWith(n + " "));
-      if (b) out.push({ slot: b.slot, name: x.name, value: x.value });
-    });
-    return out;
-  }
-  function knownName(n) {
-    const fresh = state && state.names ? state.names[n] : undefined;
-    if (fresh !== undefined) return fresh;
-    const lib = state && state.library && state.library.names ? state.library.names[n] : undefined;
-    return lib === undefined || lib === null ? null : lib;
-  }
-  // read the 4 names of the chosen bank from the pedal (fast: 4 small reads)
-  // re-read when Setup song opens, the bank changes, a job (build, restore…) finishes or the pedal reconnects
-  let namesAsked = "";
-  function maybeReadBankNames(s) {
-    if (!s || activeTab !== "patches" || s.job || s.connection === "disconnected") return;
-    const key = `${$("songBank").value}|${s.connection}`;
-    if (key !== namesAsked) { namesAsked = key; readBankNames(); }
-  }
-  function readBankNames() {
-    if (!state || state.connection === "disconnected" || state.job) return;
-    const bank = Number($("songBank").value || 1), first = (bank - 1) * 4;
-    send({ cmd: "read_names", memories: [first, first + 1, first + 2, first + 3] });
-  }
-  function renderPreviews() {
-    const title = $("songTitle").value.trim();
-    const base = state && state.level;
-    const bank = Number($("songBank").value || 1);
-    const b2 = String(bank).padStart(2, "0");
-    document.querySelectorAll("#sections .sec-slot .now").forEach((el, i) => {
-      const old = knownName((bank - 1) * 4 + i);
-      el.innerHTML = `U${b2}-${i + 1} now: ${old === null ? "<i>reading…</i>" : `<b>${esc(old || "(no name)")}</b>`}`;
-    });
-    document.querySelectorAll("#sections .preview").forEach((p, i) => {
-      const sec = builder[i];
-      const name = patchName(title, sec.name);
-      const lvl = base === null || base === undefined ? "?" : Math.max(0, Math.min(200, base + sec.offset));
-      if (sec.skip || !sec.name.trim()) {
-        p.textContent = `Left as it is${sec.skip ? "" : " (no section name)"}`;
-        return;
-      }
-      const old = knownName((bank - 1) * 4 + i);
-      p.textContent = `Becomes “${name}”  volume ${lvl}${old ? `  (replaces “${old}”)` : ""}`;
-      if (sec.settings && sec.settings.length) {
-        const c = document.createElement("span"); c.className = "chg";
-        c.textContent = "Changes: " + sec.settings.map((x) => `${titleCase(x.fx)} ${titleCase(x.name)} ${x.value}`).join(", ");
-        p.appendChild(c);
-      }
-    });
-  }
-
-  for (let b = 1; b <= 50; b++) {
-    const o = document.createElement("option"); o.value = b; o.textContent = `U${String(b).padStart(2, "0")}`;
-    $("songBank").appendChild(o);
-  }
-  $("songTitle").addEventListener("input", renderPreviews);
-  const toneBtnText = () => `Load tone & sections into U${String($("songBank").value || 1).padStart(2, "0")}`;
-  $("songBank").addEventListener("change", () => {
-    maybeReadBankNames(state);
-    renderPreviews();
-    document.querySelectorAll(".tone-load").forEach((bt) => (bt.textContent = toneBtnText()));
-  });
 
   // the paste box stays hidden until "Add a song recipe" is tapped
   function showPaste(open) {
@@ -2778,70 +2661,108 @@ function isoNow() {
   $("pasteOpen").addEventListener("click", () => showPaste(true));
   $("pasteCancel").addEventListener("click", () => showPaste(false));
   $("songImportBtn").addEventListener("click", () => $("importFile").click());
-  $("buildSong").addEventListener("click", () => {
-    const title = $("songTitle").value.trim();
-    if (!title) { toast("Give the song a name first", "error"); return; }
-    const bank = Number($("songBank").value);
-    const slots = fxBlocks().map((b) => b.slot);
-    // each section keeps its own slot; sections switched off (or without a name) leave their slot alone
-    const sections = builder.map((s, i) => ({ s, i })).filter(({ s }) => !s.skip && s.name.trim()).map(({ s, i }) => ({
-      slot: i, name: s.name.trim(), level: Math.max(0, Math.min(200, state.level + s.offset)),
-      on: [...sectionOn(s)], slots, settings: sectionSettings(s),
-    }));
-    if (!sections.length) { toast("Switch on and name at least one section", "error"); return; }
-    const b2 = String(bank).padStart(2, "0");
-    const names = state.library && state.library.names;
-    const lines = sections.map((sec) => {
-      const n = (bank - 1) * 4 + sec.slot, old = names ? (names[n] || "(no name)") : null;
-      return `U${b2}-${sec.slot + 1}${old !== null ? `  “${old}”` : ""}  →  ${sec.name}`;
-    });
-    const keptSlots = [0, 1, 2, 3].filter((k) => !sections.some((x) => x.slot === k)).map((k) => `U${b2}-${k + 1}`);
-    const untouched = keptSlots.length ? `\n\nLeft as they are: ${keptSlots.join(", ")}.` : "";
-    const writes = sections.map((x) => (bank - 1) * 4 + x.slot);
-    const playing = state.memory !== null && writes.includes(state.memory) && state.dirty ? "\n\nUnsaved edits to the patch you're playing will be lost." : "";
-    if (confirm(`Build “${title}” in bank U${b2}?\n\nThis overwrites what's in the bank now:\n${lines.join("\n")}${untouched}${playing}\n\nThe current patches are backed up first, so you can undo it in Organize patches.`))
-      send({ cmd: "build_song", bank, title, sections });
-  });
-
+  // ---- song recipes: assign each part of a recipe to a patch, then write them
+  const titleCase = (t) => String(t).toLowerCase().replace(/(^|[\s/(:-])\S/g, (m) => m.toUpperCase());
+  const assign = {};   // recipe file -> [memory | "" per part]
+  function fxBlocks() { return ((state && state.blocks) || []).filter((b) => !b.routing); }
+  function knownName(n) {
+    const fresh = state && state.names ? state.names[n] : undefined;
+    if (fresh !== undefined) return fresh;
+    const lib = state && state.library && state.library.names ? state.library.names[n] : undefined;
+    return lib === undefined || lib === null ? null : lib;
+  }
+  function needNames(s) {
+    if (s && activeTab === "patches" && !s.library && !s.job && s.connection !== "disconnected") send({ cmd: "load_library" });
+  }
+  function recipePatchOptions(selected) {
+    let h = `<option value="">— don't write —</option>`;
+    for (let n = 0; n < 200; n++) {
+      const nm = knownName(n);
+      h += `<option value="${n}"${String(selected) === String(n) ? " selected" : ""}>${label(n)}  ${esc(nm === null ? "" : nm || "(no name)")}</option>`;
+    }
+    return h;
+  }
+  let lastNamesKey = "";
+  // a part's patch name: the song title shortened to leave room for the part name (16 characters)
+  function patchNameFor(title, section) {
+    section = String(section || "").trim().slice(0, 12);
+    const room = 16 - section.length - (section && title ? 1 : 0);
+    return `${String(title || "").slice(0, Math.max(0, room)).trim()} ${section}`.trim();
+  }
   function renderSongs(songs) {
-    $("songsTitle").classList.toggle("hidden", !songs.length);
+    $("songsTitle").classList.toggle("hidden", false);
+    $("songsEmpty").classList.toggle("hidden", !!songs.length);
     const box = $("songList"); box.innerHTML = "";
     songs.forEach((song) => {
       const card = document.createElement("div"); card.className = "card";
-      const secs = (song.sections || []).map((x) => esc(x.name)).join(" · ");
-      const tone = song.tone;
+      const tone = song.tone, secs = song.sections || [];
       const toneHtml = tone ? `<div class="tone-chain"><b>Tone:</b> ${tone.chain.map(esc).join(" → ")}${tone.extra ? `<br>${esc(tone.extra)}` : ""}</div>
-        ${tone.warnings.length ? `<details><summary>${tone.warnings.length} note${tone.warnings.length > 1 ? "s" : ""} about this recipe</summary><p>${tone.warnings.map(esc).join("<br>")}</p></details>` : ""}` : "";
-      card.innerHTML = `<div class="bk-title">${esc(song.title)}${tone ? '<span class="tag-full">FULL TONE</span>' : ""}</div><div class="bk-meta">${secs}</div>${toneHtml}
+        ${tone.warnings.length ? `<details><summary>${tone.warnings.length} note${tone.warnings.length > 1 ? "s" : ""} about this recipe</summary><p>${tone.warnings.map(esc).join("<br>")}</p></details>` : ""}`
+        : `<div class="note">Simple recipe: it uses the sound of the patch you're on and sets which effects are on in each part.</div>`;
+      card.innerHTML = `<div class="bk-title">${esc(song.title)}${tone ? '<span class="tag-full">FULL TONE</span>' : ""}</div>${toneHtml}
         ${song.notes ? `<details><summary>Tone notes</summary><p>${esc(song.notes)}</p></details>` : ""}
-        <div class="bk-actions" style="margin-top:10px"></div>`;
-      card.querySelector(".bk-actions").append(
-        Object.assign(mkBtn(song.tone ? toneBtnText() : "Load into builder", "primary", () => loadSong(song)), { className: "btn primary" + (song.tone ? " tone-load" : "") }),
-        mkBtn("Delete", "", () => { if (confirm("Delete this recipe?")) send({ cmd: "delete_song", file: song.file }); }),
-      );
+        <div class="parts"></div>
+        <div class="fillrow">Put the parts in a bank: <select class="fillbank"><option value="">bank…</option>${Array.from({ length: 50 }, (_, b) => `<option value="${b}">U${String(b + 1).padStart(2, "0")}</option>`).join("")}</select></div>
+        <div class="bk-actions" style="margin-top:12px"></div>`;
+      const a = assign[song.file] || (assign[song.file] = secs.map(() => ""));
+      const parts = card.querySelector(".parts");
+      const infos = [];
+      secs.forEach((sec, i) => {
+        const el = document.createElement("div"); el.className = "part";
+        el.innerHTML = `<div class="part-top"><span class="pname">${esc(sec.name)}</span><select aria-label="Patch for ${esc(sec.name)}">${recipePatchOptions(a[i])}</select></div><div class="pinfo"></div>`;
+        const sel = el.querySelector("select");
+        sel.addEventListener("change", () => { a[i] = sel.value; refresh(); });
+        infos.push(el.querySelector(".pinfo"));
+        parts.appendChild(el);
+      });
+      const go = mkBtn("", "primary", () => writeSong(song));
+      go.classList.add("recipe-load");
+      card.querySelector(".bk-actions").append(go,
+        mkBtn("Delete", "", () => { if (confirm("Delete this recipe?")) send({ cmd: "delete_song", file: song.file }); }));
+      const fill = card.querySelector(".fillbank");
+      fill.addEventListener("change", () => {
+        if (fill.value === "") return;
+        const first = Number(fill.value) * 4;
+        secs.forEach((_, i) => (a[i] = i < 4 ? String(first + i) : ""));
+        parts.querySelectorAll("select").forEach((s, i) => (s.value = a[i]));
+        fill.value = ""; refresh();
+      });
+      function refresh() {
+        const used = a.filter((x) => x !== "");
+        secs.forEach((sec, i) => {
+          const info = infos[i];
+          if (a[i] === "") { info.className = "pinfo"; info.textContent = "Not written."; return; }
+          const n = Number(a[i]), old = knownName(n);
+          const dup = used.filter((x) => x === a[i]).length > 1;
+          info.className = "pinfo" + (dup ? " dup" : "");
+          info.innerHTML = dup ? `Two parts are set to ${label(n)}. Pick a different patch for one of them.`
+            : `Becomes <b>“${esc(patchNameFor(song.title, sec.name))}”</b>${old ? `, replacing “${esc(old)}”` : ""}.`;
+        });
+        const n = used.length, dup = new Set(used).size !== used.length;
+        go.textContent = n ? `Write ${n} part${n > 1 ? "s" : ""} to ${n > 1 ? "these patches" : "this patch"}` : "Pick a patch for each part";
+        go.disabled = !n || dup || !!(state && state.job);
+      }
+      card._refresh = refresh;
+      refresh();
       box.appendChild(card);
     });
   }
 
-  function loadSong(song) {
-    if (song.tone) {
-      if (state.connection === "disconnected") { toast("Connect to the pedal first", "error"); return; }
-      const bank = Number($("songBank").value), b2 = String(bank).padStart(2, "0"), first = (bank - 1) * 4;
-      const msg = `Load the “${song.title}” tone into bank U${b2}?\n\nThe pedal switches to U${b2}-1 and you hear the tone there, so you can try it and adjust it. Nothing in the bank is saved until you tap Build song bank, which shows what it will replace first.` +
-        (state.dirty && state.memory !== first ? `\n\nUnsaved edits to ${state.label} will be lost.` : state.dirty ? "\n\nUnsaved edits to this patch will be lost." : "");
-      if (!confirm(msg)) return;
-      send({ cmd: "load_tone", file: song.file, memory: first });
-    }
-    $("songTitle").value = (song.title || "").slice(0, 16);
-    builder = (song.sections || []).slice(0, 4).map((x) => ({ name: x.name, offset: Number(x.level_offset || 0), on: null,
-      settings: Object.entries(x.settings || {}).flatMap(([fx, vals]) => Object.entries(vals || {}).map(([n, v]) => ({ fx, name: n, value: v }))) }));
-    // a recipe with fewer than 4 parts: the spare sections start switched off, so their slots are left alone
-    while (builder.length < 4) builder.push({ name: "", offset: 0, on: new Set(), settings: [], skip: true });
-    (song.sections || []).slice(0, 4).forEach((x, i) => (builder[i].want = x.on || []));
-    builderWants = true;
-    applyWants(); renderBuilder();
-    document.getElementById("songCard").scrollIntoView({ behavior: "smooth" });
-    if (!song.tone) toast("Loaded. Check the effects, then build.");
+  function writeSong(song) {
+    if (state.connection === "disconnected") { toast("Connect to the pedal first", "error"); return; }
+    const a = assign[song.file] || [], secs = song.sections || [];
+    const targets = secs.map((s, i) => ({ part: i, memory: a[i] })).filter((t) => t.memory !== "").map((t) => ({ part: t.part, memory: Number(t.memory) }));
+    if (!targets.length) return;
+    const lines = targets.map((t) => {
+      const old = knownName(t.memory);
+      return `${label(t.memory)}${old !== null ? `  “${old || "(no name)"}”` : ""}  →  ${secs[t.part].name}`;
+    });
+    const skipped = secs.filter((_, i) => a[i] === "").map((s) => s.name);
+    const writes = targets.map((t) => t.memory);
+    const unsaved = state.dirty ? `\n\nUnsaved edits to ${state.label} will be lost.` : "";
+    const how = song.tone ? `\n\nThe recipe's tone is loaded first (you'll end up on ${label(writes[0])}).` : `\n\nEach part starts from the sound of the patch you're on (${state.label}).`;
+    if (!confirm(`Write “${song.title}”?\n\nThis replaces:\n${lines.join("\n")}${skipped.length ? `\n\nNot written: ${skipped.join(", ")}.` : ""}${how}${unsaved}\n\nThe patches being replaced are backed up first, so you can undo it in Organize patches.`)) return;
+    send({ cmd: "write_recipe", file: song.file, targets });
   }
 
   let wakeLock = null;
@@ -2856,7 +2777,7 @@ function isoNow() {
     keepAwake(!!job);
     $("jobBox").classList.toggle("hidden", !job);
     $("songJobBox").classList.toggle("hidden", !job);
-    $("buildSong").disabled = !!job;
+    document.querySelectorAll("#songList .card").forEach((c) => c._refresh && c._refresh());
     if (job) { $("songJobBar").style.width = `${Math.round(100 * job.done / Math.max(1, job.total))}%`; $("songJobText").textContent = job.message; }
     $("bkCurrent").disabled = $("bkAll").disabled = !!job;
     if (!job) return;
