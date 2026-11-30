@@ -1442,15 +1442,19 @@ class Controller {
     return plan;
   }
 
-  async reorganize(kind, a, b) {
-    const ok = (n) => Number.isInteger(n) && n >= 0 && n < G.USER_MEMORIES;
-    if (!ok(a) || !ok(b) || a === b) throw new Error("Pick two different user patches");
-    const plan = kind === "swap" ? Controller.planSwap(a, b) : kind === "copy" ? [[b, a]] : Controller.planMove(a, b);
+  // bank = true: a and b are banks (0-49) and all 4 patches of each bank go together
+  async reorganize(kind, a, b, bank = false) {
+    const max = bank ? G.USER_MEMORIES / 4 : G.USER_MEMORIES;
+    const ok = (n) => Number.isInteger(n) && n >= 0 && n < max;
+    if (!ok(a) || !ok(b) || a === b) throw new Error(bank ? "Pick two different user banks" : "Pick two different user patches");
+    let plan = kind === "swap" ? Controller.planSwap(a, b) : kind === "copy" ? [[b, a]] : Controller.planMove(a, b);
+    if (bank) plan = plan.flatMap(([d, s]) => [0, 1, 2, 3].map((k) => [d * 4 + k, s * 4 + k]));
     const slots = [...new Set(plan.flat())].sort((x, y) => x - y);
     const dests = [...new Set(plan.map(([d]) => d))].sort((x, y) => x - y);   // only these change
     const total = slots.length + dests.length;
-    const label = kind === "swap" ? `Swap ${G.memoryLabel(a)} ↔ ${G.memoryLabel(b)}`
-      : kind === "copy" ? `Copy ${G.memoryLabel(a)} → ${G.memoryLabel(b)}` : `Move ${G.memoryLabel(a)} → ${G.memoryLabel(b)}`;
+    const nm = (n) => (bank ? `bank U${String(n + 1).padStart(2, "0")}` : G.memoryLabel(n));
+    const label = kind === "swap" ? `Swap ${nm(a)} ↔ ${nm(b)}`
+      : kind === "copy" ? `Copy ${nm(a)} → ${nm(b)}` : `Move ${nm(a)} → ${nm(b)}`;
 
     // 1. read everything that will change, and keep it as an undo backup
     const orig = new Map();
@@ -1837,6 +1841,10 @@ class Controller {
       case "swap": return this.runJob("Swap", () => this.reorganize("swap", Number(cmd.a), Number(cmd.b)));
       case "move": return this.runJob("Move", () => this.reorganize("move", Number(cmd.a), Number(cmd.b)));
       case "copy": return this.runJob("Copy", () => this.reorganize("copy", Number(cmd.a), Number(cmd.b)));
+      case "swap_bank": case "move_bank": case "copy_bank": {
+        const kind = a.split("_")[0];
+        return this.runJob(`${kind[0].toUpperCase()}${kind.slice(1)} bank`, () => this.reorganize(kind, Number(cmd.a), Number(cmd.b), true));
+      }
       case "undo_reorg": return this.runJob("Undo", () => this.undoReorganize());
       case "forget_undo": this.undo = null; return this.broadcast();
       case "backup_patch": return this.runJob("Backup", () => this.backupPatch(Number(cmd.memory)));
@@ -2146,6 +2154,14 @@ function isoNow() {
   .part .pinfo.dup { color: #ff6b6b; }
   .fillrow { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; color: var(--muted); }
   .fillrow select { flex: 0 0 110px; height: 38px; }
+  .bank-l.btgt { color: #1a0d05; background: var(--accent); border-color: var(--accent); }
+  .bank.btgt .slot { border-style: dashed; border-color: var(--accent); }
+  .rcp-head { display: flex; align-items: center; gap: 10px; width: 100%; background: none; border: 0; color: var(--text); padding: 0; text-align: left; cursor: pointer; }
+  .rcp-head .bk-title { flex: 1; min-width: 0; margin: 0; }
+  .rcp-head .chev { color: var(--muted); font-size: 18px; transition: transform .15s; }
+  .card.open .rcp-head .chev { transform: rotate(90deg); }
+  .rcp-body { margin-top: 10px; }
+  .card:not(.open) .rcp-body { display: none; }
   .libbar .txt { font-size: 14px; line-height: 1.4; }
   .libbar .row .btn { height: 42px; }
   @media (max-width: 560px) { .bank-s { grid-template-columns: repeat(2, 1fr); } }
@@ -2664,6 +2680,7 @@ function isoNow() {
   // ---- song recipes: assign each part of a recipe to a patch, then write them
   const titleCase = (t) => String(t).toLowerCase().replace(/(^|[\s/(:-])\S/g, (m) => m.toUpperCase());
   const assign = {};   // recipe file -> [memory | "" per part]
+  const openRecipes = new Set();   // recipe cards the player has opened
   function fxBlocks() { return ((state && state.blocks) || []).filter((b) => !b.routing); }
   function knownName(n) {
     const fresh = state && state.names ? state.names[n] : undefined;
@@ -2699,11 +2716,19 @@ function isoNow() {
       const toneHtml = tone ? `<div class="tone-chain"><b>Tone:</b> ${tone.chain.map(esc).join(" → ")}${tone.extra ? `<br>${esc(tone.extra)}` : ""}</div>
         ${tone.warnings.length ? `<details><summary>${tone.warnings.length} note${tone.warnings.length > 1 ? "s" : ""} about this recipe</summary><p>${tone.warnings.map(esc).join("<br>")}</p></details>` : ""}`
         : `<div class="note">Simple recipe: it uses the sound of the patch you're on and sets which effects are on in each part.</div>`;
-      card.innerHTML = `<div class="bk-title">${esc(song.title)}${tone ? '<span class="tag-full">FULL TONE</span>' : ""}</div>${toneHtml}
+      if (openRecipes.has(song.file)) card.classList.add("open");
+      card.innerHTML = `<button class="rcp-head" aria-expanded="${openRecipes.has(song.file)}"><span class="bk-title">${esc(song.title)}${tone ? '<span class="tag-full">FULL TONE</span>' : ""}</span><span class="chev">›</span></button>
+        <div class="rcp-body">${toneHtml}
         ${song.notes ? `<details><summary>Tone notes</summary><p>${esc(song.notes)}</p></details>` : ""}
         <div class="parts"></div>
         <div class="fillrow">Put the parts in a bank: <select class="fillbank"><option value="">bank…</option>${Array.from({ length: 50 }, (_, b) => `<option value="${b}">U${String(b + 1).padStart(2, "0")}</option>`).join("")}</select></div>
-        <div class="bk-actions" style="margin-top:12px"></div>`;
+        <div class="bk-actions" style="margin-top:12px"></div></div>`;
+      const head = card.querySelector(".rcp-head");
+      head.addEventListener("click", () => {
+        const open = !card.classList.contains("open");
+        card.classList.toggle("open", open); head.setAttribute("aria-expanded", open);
+        open ? openRecipes.add(song.file) : openRecipes.delete(song.file);
+      });
       const a = assign[song.file] || (assign[song.file] = secs.map(() => ""));
       const parts = card.querySelector(".parts");
       const infos = [];
@@ -3646,7 +3671,26 @@ function isoNow() {
   // ---- backup / restore from Organize patches
   let libBank = null, libRest = null;   // libRest: {mode: "patch"|"bank"|"all", target, file, which}
   const bankName = (b) => `U${String(b + 1).padStart(2, "0")}`;
-  function tapBank(b) { libSel = libTgt = null; libRest = null; libBank = libBank === b ? null : b; libKey = ""; renderLibrary(state); }
+  let libBankTgt = null;
+  function tapBank(b) {
+    libSel = libTgt = null; libRest = null;
+    if (libBank !== null && b !== libBank && libBankTgt === null) libBankTgt = b;     // second bank: where it goes
+    else { libBank = libBank === b ? null : b; libBankTgt = null; }
+    libKey = ""; renderLibrary(state);
+  }
+  function doBankReorg(kind) {
+    const a = libBank, b = libBankTgt;
+    const banks = kind === "move" ? Math.abs(a - b) + 1 : kind === "swap" ? 2 : 1, count = banks * 4;
+    const first = Math.min(a, b) * 4, last = (Math.max(a, b) + 1) * 4 - 1;
+    const touched = kind === "copy" ? [0, 1, 2, 3].map((k) => b * 4 + k)
+      : kind === "swap" ? [0, 1, 2, 3].flatMap((k) => [a * 4 + k, b * 4 + k]) : Array.from({ length: last - first + 1 }, (_, i) => first + i);
+    const msgs = [];
+    if (count > 8) msgs.push(`This rewrites ${count} patches and takes roughly ${Math.max(1, Math.round(count * 8 / 60))} min over Bluetooth.`);
+    if (state.dirty && touched.includes(state.memory)) msgs.push("Unsaved edits to the patch you're playing will be lost.");
+    if (msgs.length && !confirm(msgs.join("\n\n") + "\n\nContinue?")) return;
+    libBank = libBankTgt = null; libKey = "";
+    send({ cmd: `${kind}_bank`, a, b });
+  }
   function openRestore(mode, target) {
     libRest = { mode, target, file: "", which: "" }; libKey = ""; renderLibrary(state);
   }
@@ -3747,7 +3791,7 @@ function isoNow() {
     $("libLoad").disabled = !!job || s.connection === "disconnected";
     $("libBackupAll").disabled = $("libRestoreAll").disabled = !!job || s.connection === "disconnected";
     const q = $("libSearch").value.trim().toLowerCase();
-    const key = JSON.stringify([s.library, s.memory, s.dirty, s.name, libSel, libTgt, q, !!job, s.undo, s.connection, libBank, libRest, s.peek, (s.backups || []).map((b) => b.file)]);
+    const key = JSON.stringify([s.library, s.memory, s.dirty, s.name, libSel, libTgt, q, !!job, s.undo, s.connection, libBank, libBankTgt, libRest, s.peek, (s.backups || []).map((b) => b.file)]);
     if (key === libKey) return;
     libKey = key;
 
@@ -3758,7 +3802,8 @@ function isoNow() {
       grid.innerHTML = "";
       for (let bank = 0; bank < 50; bank++) {
         const row = document.createElement("div"); row.className = "bank" + (bank === libBank ? " bsel" : "");
-        row.innerHTML = `<button class="bank-l${bank === libBank ? " bsel" : ""}" aria-label="Bank U${String(bank + 1).padStart(2, "0")}">U${String(bank + 1).padStart(2, "0")}</button><div class="bank-s"></div>`;
+        if (bank === libBankTgt) row.classList.add("btgt");
+        row.innerHTML = `<button class="bank-l${bank === libBank ? " bsel" : bank === libBankTgt ? " btgt" : ""}" aria-label="Bank U${String(bank + 1).padStart(2, "0")}">U${String(bank + 1).padStart(2, "0")}</button><div class="bank-s"></div>`;
         const bl = row.querySelector(".bank-l"); bl.disabled = !!job; bl.addEventListener("click", () => tapBank(bank));
         const box = row.querySelector(".bank-s");
         for (let k = 0; k < 4; k++) {
@@ -3796,9 +3841,15 @@ function isoNow() {
       btns.append(mkBtn("Back up", "wide", () => { clearSel(); send({ cmd: "backup_patch", memory: n }); }),
         mkBtn("Restore…", "wide", () => openRestore("patch", n)), mkBtn("Cancel", "", clearSel));
       bar.classList.remove("hidden");
+    } else if (libBank !== null && libBankTgt !== null) {
+      const a = libBank, t = libBankTgt, span = Math.abs(a - t) + 1;
+      $("libBarText").innerHTML = `Bank <b>${bankName(a)}</b> → <b>${bankName(t)}</b><br><span class="note"><b>Swap</b> trades the two banks. <b>Move</b> puts ${bankName(a)} at ${bankName(t)} and shifts the banks in between by one (${span * 4} patches). <b>Copy</b> puts a copy of ${bankName(a)} in ${bankName(t)}, replacing it.</span>`;
+      btns.append(mkBtn("Swap", "primary wide", () => doBankReorg("swap")), mkBtn("Move", "wide", () => doBankReorg("move")),
+        mkBtn("Copy", "wide", () => doBankReorg("copy")), mkBtn("Cancel", "", () => { libBank = libBankTgt = null; libKey = ""; renderLibrary(state); }));
+      bar.classList.remove("hidden");
     } else if (libBank !== null) {
       const b = libBank;
-      $("libBarText").textContent = `Bank ${bankName(b)} selected (${label(b * 4)} to ${label(b * 4 + 3)}).`;
+      $("libBarText").innerHTML = `Bank ${bankName(b)} selected (${label(b * 4)} to ${label(b * 4 + 3)}).<br><span class="note">To <b>swap, move or copy</b> the whole bank, tap another bank name.</span>`;
       btns.append(mkBtn("Back up", "wide", () => { libBank = null; libKey = ""; send({ cmd: "backup_bank", bank: b }); }),
         mkBtn("Restore…", "wide", () => openRestore("bank", b)), mkBtn("Cancel", "", () => { libBank = null; libKey = ""; renderLibrary(state); }));
       bar.classList.remove("hidden");
@@ -3810,7 +3861,7 @@ function isoNow() {
   }
 
   function tapSlot(n) {
-    libBank = null; libRest = null;
+    libBank = libBankTgt = null; libRest = null;
     if (libSel === null) libSel = n;
     else if (n === libSel) { libSel = null; libTgt = null; }
     else libTgt = n;
