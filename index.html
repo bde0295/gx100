@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="GX-100">
 <meta name="theme-color" content="#0e0f11">
-<meta name="gx-version" content="2026-11-30 20:43">
+<meta name="gx-version" content="2026-11-30 21:36">
 <title>GX-100 Controller</title>
 <script>
 /* targets.js */
@@ -1658,11 +1658,8 @@ class Controller {
       if (this.memory !== memory) throw new Error(`Couldn't switch to ${G.memoryLabel(memory)}. Check that MAP SELECT is set to FIX on the pedal`);
       await this.loadPatch();
     }
-    if ((this.blocks || []).some((b) => b.routing)) {
-      const e = new Error(`${G.memoryLabel(this.memory)} splits the signal (it uses a Divider/Mixer), so the recipe's tone can't be built in it. Pick an ordinary patch for this part`);
-      e.code = "SPLIT"; throw e;
-    }
     const T = G.TEMP_BASE, warnings = [...p.warnings];
+    if ((this.blocks || []).some((b) => b.routing)) await this.unsplit();
     const first = p.sections[0], onKeys = new Set(first ? first.on : p.blocks.map((b) => b.key));
     const steps = p.blocks.length + 2;
     // Effects go in one block at a time, so the pedal can briefly hold old and new heavy effects
@@ -1680,6 +1677,14 @@ class Controller {
     for (const i of refused) {
       const got = await putType(i, p.blocks[i].type);
       if (got !== p.blocks[i].type) throw new Error(`The pedal refused ${p.blocks[i].effect} in block ${i + 1} (it kept ${G.fxName(got)}). The patch may be out of processing power; try a recipe with fewer or lighter effects`);
+    }
+    // copy numbers, as the pedal stores them: 0 for a single effect, 1, 2… when the same effect appears more than once
+    const total = {}, seen = {};
+    p.blocks.forEach((b) => { total[b.type] = (total[b.type] || 0) + 1; });
+    for (let i = 0; i < p.blocks.length; i++) {
+      const t = p.blocks[i].type;
+      seen[t] = (seen[t] || 0) + 1;
+      await this.write(G.fxAddr(T, i) + 2, [total[t] > 1 ? seen[t] : 0]);
     }
     for (let i = 0; i < p.blocks.length; i++) {
       const b = p.blocks[i], base = G.fxAddr(T, i);
@@ -1727,6 +1732,28 @@ class Controller {
       (n ? ` ${n} note${n > 1 ? "s" : ""}: ${warnings.slice(0, 3).join("; ")}${n > 3 ? "; …" : ""}` : "");
   }
 
+  // Turn a split patch (… DIVIDER, path A, SPLITTER, path B, MIXER …) into one straight chain in the
+  // edit buffer: the three routing blocks leave the chain and become empty slots, the rest stay in order.
+  async unsplit() {
+    const T = G.TEMP_BASE;
+    await this.progress(0, 1, "Straightening the signal path (this patch splits it)", true);
+    const e = await this.read(T + G.OFS_EFCT, 0x3E);
+    const seq = chainSeq(e), routing = [];
+    for (const n of seq) {
+      if (n >= G.FX_SLOTS) continue;
+      const [type] = await this.read(G.fxAddr(T, n), 1);
+      if (G.ROUTING_TYPES.has(G.FX_TYPES[type])) routing.push(n);
+    }
+    if (!routing.length) return;
+    await this.writeChecked(T + G.OFS_EFCT + G.EFCT_CHAIN_TOP, chainBytes(e, seq.filter((n) => !routing.includes(n)), routing), "effect order");
+    for (const n of routing) {   // leave the slot holding the pedal's "empty" effect, like unused slots do
+      await this.write(G.fxAddr(T, n), [0]);
+      await sleep(150);
+      await this.write(G.fxAddr(T, n) + 1, [0]);
+    }
+    await this.loadPatch();
+  }
+
   // Write a recipe's parts into the patches picked for them: targets = [{part, memory}].
   // Full-tone recipes load their tone first (into the first target), simple ones start from the patch you're on.
   async writeRecipe(file, targets) {
@@ -1740,18 +1767,7 @@ class Controller {
     const clamp = (v) => Math.max(0, Math.min(G.LEVEL_MAX, Math.round(v)));
     let specs, notes = "";
     if (doc.format === "gx100-song-v2") {
-      // The tone is built in one of the chosen patches, then written to all of them. A patch that
-      // splits the signal (divider/mixer) can't be rebuilt here, so use the first one that doesn't.
-      let msg = null;
-      const split = [];
-      for (const t of targets) {
-        try { msg = await this.loadTone(file, t.memory); break; } catch (e) { if (e.code !== "SPLIT") throw e; split.push(t.memory); }
-      }
-      if (msg === null) {
-        throw new Error(split.length === 1
-          ? `${G.memoryLabel(split[0])} splits the signal (it uses a Divider/Mixer), so the recipe's tone can't be built in it. Nothing was changed. Pick a different patch for this part, or add a part with an ordinary patch: the tone is built there and then written to every part, including ${G.memoryLabel(split[0])}`
-          : `All the patches you picked (${split.map((n) => G.memoryLabel(n)).join(", ")}) split the signal (they use a Divider/Mixer), so the recipe's tone can't be built in any of them. Nothing was changed. Pick at least one ordinary patch; the tone is built there and then written to every part`);
-      }
+      const msg = await this.loadTone(file, targets[0].memory);
       const m = msg.match(/\(not saved yet[^)]*\)\.?\s*(.*)$/); if (m && m[1]) notes = " " + m[1];
       const p = R.plan(doc), at = new Map(p.blocks.map((b, i) => [b.key, i]));
       const base = p.level !== null ? p.level : this.level;
@@ -2327,7 +2343,7 @@ function chainSeq(e) {
 }
 function chainBytes(e, seq, dropped) {
   const d = e.slice(0x0C, 0x0C + G.CHAIN_LEN);
-  (dropped || []).forEach((n) => (d[1 + n] = 0));
+  (dropped || []).forEach((n) => (d[1 + n] = n + 1));   // the pedal marks an unused position by pointing it at itself
   d[0] = seq.length ? seq[0] + 1 : 0;
   seq.forEach((n, i) => (d[1 + n] = i + 1 < seq.length ? seq[i + 1] + 1 : 0));
   return d;
