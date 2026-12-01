@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="GX-100">
 <meta name="theme-color" content="#0e0f11">
-<meta name="gx-version" content="2026-11-29 21:59">
+<meta name="gx-version" content="2026-11-30 20:43">
 <title>GX-100 Controller</title>
 <script>
 /* targets.js */
@@ -405,6 +405,358 @@ const R = (() => {
   return { plan, describe, parseKey, resolveSetting, findType, norm, KEY_NAMES };
 })();
 if (typeof module !== "undefined") module.exports = R;
+
+</script>
+<script>
+/* info.js */
+// Plain-language help for the Edit screen: what each effect does, what each of its settings does,
+// and what the other panel fields mean. INFO.effect(name), INFO.param(effect, setting), INFO.label(text).
+// Written from Boss's GX-100 Parameter Guide and general effects knowledge; wording is a short guide,
+// not a spec, so it stays general where an effect's exact behaviour varies by type.
+
+const INFO = (() => {
+  const EFFECTS = {
+    "AC GUITAR SIM": "Makes an electric guitar sound like an acoustic.",
+    "AC RESONANCE": "Adds the body resonance of an acoustic guitar to a piezo or acoustic pickup, so it sounds less thin.",
+    "AIRD PREAMP": "The amp: gain, EQ and speaker cabinet. TYPE picks the amp model, which shapes the core of the tone more than anything else.",
+    "AIRD BASS PREAMP": "A bass amp and cabinet: gain, EQ and speaker. TYPE picks the amp model.",
+    "CHORUS": "Doubles the sound with a slightly detuned, wavering copy, for a wide, shimmering tone.",
+    "BASS CHORUS": "Chorus tuned for bass, keeping the low end solid.",
+    "PRIME CHORUS": "A richer chorus with extra tone shaping.",
+    "CLASSIC-VIBE": "A Uni-Vibe-style throbbing, phaser-like modulation (think Hendrix or Robin Trower).",
+    "COMPRESSOR": "Evens out your volume: quiet notes come up, loud ones are held back, and notes ring longer.",
+    "X-COMP": "A more detailed compressor with ratio and attack control.",
+    "X-BASS COMP": "A detailed compressor tuned for bass.",
+    "DEFRETTER": "Makes a fretted guitar sound like a fretless one.",
+    "BASS DEFRETTER": "Makes a fretted bass sound fretless.",
+    "DELAY": "Repeats what you play, like an echo.",
+    "DELAY PLUS": "A delay with many types (tape, analog, dual, reverse…), modulation and ducking.",
+    "ANALOG DELAY": "A warm, darker delay modelled on analog (bucket-brigade) pedals; repeats get murkier as they fade.",
+    "SPACE ECHO": "A model of the Roland RE-201 tape echo: warm repeats with tape wobble.",
+    "SHIMMER DELAY": "A delay whose repeats are pitch-shifted (often an octave up) for an ambient, choir-like sound.",
+    "TWIST": "A triggered special effect: the sound swirls and rises in pitch, then fades.",
+    "WARP": "A triggered special effect that swells the sound into a big ambient wash.",
+    "PARAMETRIC EQ": "Precise tone shaping: boost or cut chosen frequency ranges.",
+    "GRAPHIC EQ": "A 10-band EQ: each slider boosts or cuts one frequency range, low on the left to high on the right.",
+    "FLANGER": "A jet-plane whoosh made by mixing in a slightly delayed copy whose delay sweeps up and down.",
+    "BASS FLANGER": "Flanger tuned for bass.",
+    "FLANGER PRIME": "A richer flanger with more tone shaping.",
+    "BASS FLANGER PRIME": "A richer flanger tuned for bass.",
+    "HARMONIST": "Adds harmony notes that follow the patch's key (e.g. a third or fifth above what you play).",
+    "BASS HARMONIST": "Harmony notes tuned for bass.",
+    "PHRASE LOOP": "A looper for recording a part and playing over it.",
+    "DIVIDER": "Splits the signal into two paths so each can have different effects.",
+    "SPLITTER": "Splits the signal into two paths.",
+    "MIXER": "Joins two split paths back together.",
+    "NOISE SUPPRESSOR": "Cuts hiss and hum when you're not playing. Put it after drive and amp, before delay and reverb.",
+    "OCTAVE": "Adds notes one and two octaves below what you play. Works best with single notes.",
+    "OCTAVE POLY": "Adds an octave that also tracks chords.",
+    "OCTAVE BASS": "Adds lower octaves, tuned for bass.",
+    "BOOSTER": "A clean or tone-shaped volume boost; great for solos or to push the amp harder.",
+    "OVERDRIVE": "Mild to medium drive, like a tube amp starting to break up. TYPE picks the pedal model.",
+    "BASS OVERDRIVE": "Overdrive tuned for bass, keeping the low end.",
+    "DISTORTION": "Heavier, more compressed drive than overdrive. TYPE picks the pedal model.",
+    "BASS DISTORTION": "Distortion tuned for bass.",
+    "FUZZ": "A buzzy, saturated vintage fuzz sound.",
+    "BASS FUZZ": "Fuzz tuned for bass.",
+    "X-OD": "Boss's advanced overdrive with a wide range.",
+    "X-BASS OD": "Advanced overdrive tuned for bass.",
+    "X-DS": "Boss's advanced distortion with a wide range.",
+    "METAL": "High-gain distortion for metal.",
+    "BASS METAL": "High-gain distortion tuned for bass.",
+    "OVERTONE": "Adds tones above, below and in unison with your notes for a thicker, organ-like sound.",
+    "PAN": "Moves the sound between left and right (needs a stereo setup to hear it).",
+    "FOOT VOLUME": "A volume pedal. The expression pedal usually controls it.",
+    "PEDAL BEND": "Bends pitch up or down with the expression pedal (like a Whammy).",
+    "BASS PEDAL BEND": "Pedal pitch bend tuned for bass.",
+    "WAH": "The classic wah: the expression pedal sweeps the tone from dark to bright.",
+    "BASS WAH": "Wah tuned for bass.",
+    "PHASER": "A swirling, sweeping sound (think Van Halen or Pink Floyd).",
+    "BASS PHASER": "Phaser tuned for bass.",
+    "PRIME PHASER": "A richer phaser with more tone shaping.",
+    "PRIME BASS PHASER": "A richer phaser tuned for bass.",
+    "SCRIPT PHASER": "A model of the classic MXR Phase 90 (\"script\" logo).",
+    "PITCH SHIFTER": "Shifts the pitch by a fixed interval, for octaves, detune or fixed harmonies.",
+    "BASS PITCH SHIFTER": "Pitch shifter tuned for bass.",
+    "REVERB": "The sound of a room, hall or spring tank around your guitar.",
+    "REVERB PLUS": "Reverb with more types and controls, including modulation and ducking.",
+    "SHIMMER REVERB": "Reverb with pitch-shifted (often octave-up) tails for an ambient sound.",
+    "TERA ECHO": "Boss's ambient effect that smears your notes into a wide, evolving echo.",
+    "RING MOD": "A metallic, bell-like sound made by multiplying your signal with a tone.",
+    "ROTARY": "A Leslie rotating-speaker sound, with slow and fast speeds.",
+    "S-BEND": "A triggered pitch bend: the pitch rises or falls on its own when triggered.",
+    "BASS S-BEND": "Triggered pitch bend tuned for bass.",
+    "SLOW GEAR": "Removes the pick attack so notes swell in like a violin.",
+    "BASS SLOW GEAR": "Violin-style swells, tuned for bass.",
+    "TOUCH WAH": "An auto-wah that sweeps with how hard you pick.",
+    "BASS TOUCH WAH": "Auto-wah tuned for bass.",
+    "TREMOLO": "Rhythmically pulses the volume up and down.",
+    "VIBRATO": "Rhythmically wobbles the pitch.",
+    "VIBRATO PRIME": "A richer vibrato with tone shaping.",
+    "SEND/RETURN": "Sends the signal out of the pedal to an outside effect and brings it back in at this point in the chain.",
+  };
+
+  const P = {
+    "TYPE": "Which model or variation of this effect is used. Changing it changes the character the most.",
+    "LEVEL": "The output volume of this effect.",
+    "EFFECT LEVEL": "How loud the effect is. For drives this is the output volume; for delay, reverb and modulation it's how much effect is mixed in.",
+    "DIRECT LEVEL": "How much of your dry, unprocessed sound is kept alongside the effect. 0 = effect only.",
+    "DIRECT MIX": "How much of your dry, unprocessed sound is blended back in. Useful to keep your pick attack clear.",
+    "DRIVE": "How much gain or dirt. Higher = more distortion and sustain.",
+    "DIST": "How much distortion. Higher = more gain and sustain.",
+    "FUZZ": "How much fuzz.",
+    "BOOST": "How much the booster raises the signal.",
+    "GAIN": "How hard the amp is driven. Higher = more distortion.",
+    "TONE": "Brightness. Lower is darker, higher is brighter.",
+    "BOTTOM": "Adds or removes low end in the drive.",
+    "SOLO SW": "Turns on the solo boost.",
+    "SOLO LEVEL": "Volume when the solo switch is on.",
+    "GAIN SW": "Switches the amp's gain range (like a high/low gain switch).",
+    "BRIGHT SW": "The amp's bright switch: adds sparkle to the highs.",
+    "BASS": "Low frequencies on the amp's EQ.",
+    "MIDDLE": "Mid frequencies, where the guitar's body and punch live.",
+    "TREBLE": "High frequencies on the amp's EQ.",
+    "PRESENCE": "The very top end. Adds bite and clarity.",
+    "SAG": "How much the amp's power supply \"sags\" when you dig in. Higher feels looser and more compressed, like an old tube amp.",
+    "RESONANCE": "Emphasis around the effect's key frequency. Higher = more pronounced, more \"vocal\" or ringing.",
+    "SP TYPE": "Which speaker cabinet is simulated.",
+    "MIC TYPE": "Which microphone is simulated on the cabinet.",
+    "MIC DISTANCE": "How far the virtual mic is from the speaker. Further = more room, less low end.",
+    "MIC POSITION": "Where the virtual mic points: the center of the speaker is brighter, the edge darker.",
+    "MIC LEVEL": "Volume of the miked cabinet sound.",
+    "TIME": "The length of the effect: the gap between delay repeats (ms), or how long a reverb tail lasts.",
+    "FEEDBACK": "How many repeats. Low = one or two echoes, high = repeats that go on and on.",
+    "HIGH CUT": "Cuts treble above this point, making the effect darker and softer. A list position, not hertz.",
+    "LOW CUT": "Cuts bass below this point, keeping the effect from getting muddy. A list position, not hertz.",
+    "HIGH DAMP": "Softens the high end of the effect as it fades.",
+    "LOW DAMP": "Thins the low end of the effect as it fades.",
+    "CARRYOVER": "When on, delay or reverb tails keep ringing after you switch patches.",
+    "MOD RATE": "Speed of the wobble added to the repeats or tail.",
+    "MOD DEPTH": "Amount of wobble added to the repeats or tail.",
+    "DUCK SENS": "Ducking: how hard you must play before the effect gets quieter, so it stays out of the way while you play and swells back in the gaps.",
+    "DUCK PRE": "How much the effect's input is lowered while you play (ducking).",
+    "DUCK POST": "How much the effect's output is lowered while you play (ducking).",
+    "TAP TIME": "Sets the second delay's time as a percentage of the first, for rhythmic dual delays.",
+    "AUTO TRIGGER": "Starts the effect automatically when you play.",
+    "PRE-DELAY": "A short gap before the effect starts. On reverb it keeps your notes clear before the room comes in.",
+    "DENSITY": "How thick the reverb is. Higher = smoother, fewer distinct echoes.",
+    "RATE": "Speed of the modulation (how fast it sweeps or wobbles).",
+    "DEPTH": "How strong the modulation is (how far it sweeps or wobbles).",
+    "MANUAL": "The center point of the sweep. Changes which frequencies are swept.",
+    "STEP RATE": "Makes the sweep jump in steps instead of moving smoothly. 0/OFF = smooth.",
+    "WAVEFORM": "The shape of the modulation: smooth (sine/triangle) or choppy (square).",
+    "STAGE": "Number of phaser stages. More stages = a stronger, more complex sweep.",
+    "SEPARATION": "Spreads the effect between left and right in stereo.",
+    "BI-PHASE": "Runs two phasers together for a deeper sweep.",
+    "TURBO": "A more intense version of the effect.",
+    "SWEETNESS": "Smooths the chorus for a softer, sweeter sound.",
+    "BELL": "Adds a bell-like ring to the chorus.",
+    "OUTPUT MODE": "Mono or stereo output for this effect.",
+    "SUSTAIN": "How much quieter notes are brought up. Higher = more sustain and a flatter, more squeezed sound.",
+    "ATTACK": "How quickly the compressor reacts to your pick. Lower lets more of the pick click through.",
+    "RATIO": "How strongly loud notes are held back. Higher = more compression.",
+    "THRESHOLD": "The level where the effect starts working. On the noise suppressor: raise it until the hiss is gone, but not so far that note tails are cut.",
+    "RELEASE": "How quickly the effect lets go after you stop playing.",
+    "DETECT": "Which signal the noise suppressor listens to, to decide when you're playing.",
+    "SENS": "How sensitive the effect is to your playing. Higher = reacts to softer picking.",
+    "DECAY": "How quickly the sweep falls back after each note.",
+    "FILTER MODE": "The kind of filter used: low-pass is smoother, band-pass is more \"wah\".",
+    "POLARITY": "Whether the filter sweeps up or down when you pick hard.",
+    "FREQUENCY": "The frequency the effect works around. Changes its tone.",
+    "PEDAL POSITION": "Where the pedal is right now. Usually controlled by the expression pedal.",
+    "PEDAL MIN": "The sound at the heel (pedal up).",
+    "PEDAL MAX": "The sound at the toe (pedal down).",
+    "VOLUME MIN": "Volume at the heel. 0 = silent.",
+    "VOLUME MAX": "Volume at the toe.",
+    "CURVE": "How the volume follows the pedal: changes slowly at first, evenly, or quickly at first.",
+    "PITCH MIN": "Pitch at the heel, in semitones.",
+    "PITCH MAX": "Pitch at the toe, in semitones.",
+    "WAH TYPE": "Which wah pedal is modelled. Each has a different sweep and voice.",
+    "PITCH": "The pitch shift, in semitones (12 = one octave).",
+    "FINE": "Fine-tunes the pitch in cents (100 cents = one semitone). Small amounts give a chorus-like detune.",
+    "VOICE": "How many extra voices: one or two.",
+    "HARMONY": "The interval of the harmony note above or below what you play, in the patch's key.",
+    "MODE": "Which way the effect works. Options depend on the effect.",
+    "RANGE": "Which range of notes the octave follows.",
+    "OCTAVE LEVEL": "Volume of the added octave.",
+    "-1 OCT": "Volume of the note one octave below.",
+    "-2 OCT": "Volume of the note two octaves below.",
+    "LOWER LEVEL": "Volume of the added lower tone.",
+    "UPPER LEVEL": "Volume of the added upper tone.",
+    "UNISON LEVEL": "Volume of the added same-pitch tone.",
+    "DETUNE": "Slightly detunes the added tones for thickness.",
+    "LOW": "Low-frequency level of this effect's EQ.",
+    "HIGH": "High-frequency level of this effect's EQ.",
+    "BODY": "How much acoustic body sound is added.",
+    "LOW GAIN": "Boost or cut of the lowest frequencies.",
+    "HIGH GAIN": "Boost or cut of the highest frequencies.",
+    "LOW-MID FREQ": "The frequency of the low-mid band.",
+    "LOW-MID Q": "Width of the low-mid band. Higher = narrower.",
+    "LOW-MID GAIN": "Boost or cut at the low-mid frequency.",
+    "HIGH-MID FREQ": "The frequency of the high-mid band.",
+    "HIGH-MID Q": "Width of the high-mid band. Higher = narrower.",
+    "HIGH-MID GAIN": "Boost or cut at the high-mid frequency.",
+    "TRIGGER": "Fires the effect. Usually assigned to a switch or the toe switch.",
+    "RISE TIME": "How long the effect takes to come in, or speed up, after it's triggered.",
+    "FALL TIME": "How long the effect takes to fade out, or slow down.",
+    "FADE TIME": "How long the effect takes to fade out.",
+    "SPEED SELECT": "Slow or fast rotor speed. Switch it with a footswitch for the classic speed-up.",
+    "SLOW RATE": "Rotor speed in slow mode.",
+    "FAST RATE": "Rotor speed in fast mode.",
+    "ROTOR/HORN": "Balance between the low rotor and the high horn.",
+    "INTELLIGENT": "When on, the ring mod follows the notes you play, so it sounds more musical.",
+    "HEAD": "Which tape heads are used, which changes the echo rhythm.",
+    "WOW FLUTTER": "Tape speed wobble. Higher = more vintage, seasick wobble.",
+    "PITCH BALANCE": "Balance between the normal and pitch-shifted repeats.",
+    "PITCH FEEDBACK": "How much the pitch-shifted sound feeds back, so it keeps climbing.",
+    "SPREAD TIME": "How long the Tera Echo smears the sound.",
+    "COLOR": "Changes the vibrato's tone character.",
+    "LOOP LEVEL": "Playback volume of the recorded loop.",
+    "SEND LEVEL": "Level sent out to the outside effect.",
+    "RETURN LEVEL": "Level coming back from the outside effect.",
+    "ADJUST": "Lines up the send/return timing or level with the outside gear.",
+    "CH SELECT": "Which path of the divider is heard, A or B, or how the signal is split between them.",
+    "MIX MODE": "How the two paths are combined.",
+    "DYNAMIC": "Switches between the two paths depending on how hard you play.",
+    "DYNAMIC SENS": "How hard you have to play before the divider switches paths.",
+    "FILTER": "Splits the signal by frequency, so lows go one way and highs the other.",
+    "CUTOFF FREQ": "Where the filter splits lows from highs.",
+    "A LEVEL": "Volume of path A.",
+    "B LEVEL": "Volume of path B.",
+    "A/B BALANCE": "Balance between path A and path B.",
+    "SPREAD": "How wide the two paths are spread across the stereo field.",
+    "INVERT": "Flips the phase of the returned signal. Try it if the sound gets thin when mixed.",
+  };
+  const EQ = /^(31\.5|63|125|250|500)Hz$|^(1|2|4|8|16)kHz$/;
+
+  // effect-specific meanings where the generic text would mislead
+  const OVERRIDE = {
+    "REVERB|TIME": "How long the reverb tail lasts. Higher = a bigger space.",
+    "REVERB PLUS|TIME": "How long the reverb tail lasts. Higher = a bigger space.",
+    "SHIMMER REVERB|TIME": "How long the reverb tail lasts.",
+    "DELAY|TIME": "Time between repeats, in milliseconds. 450 ms is about a quarter note at 133 BPM.",
+    "ANALOG DELAY|TIME": "Time between repeats, in milliseconds.",
+    "SPACE ECHO|TIME": "Time between repeats (tape speed).",
+    "SHIMMER DELAY|TIME": "Time between repeats, in milliseconds.",
+    "DELAY PLUS|TIME": "Time between repeats, in milliseconds.",
+    "WARP|TIME": "How long the swell takes.",
+    "COMPRESSOR|LEVEL": "Output volume after compression. Match it to the bypassed level.",
+    "COMPRESSOR|TONE": "Brightness after compression.",
+    "NOISE SUPPRESSOR|THRESHOLD": "Raise it until the hiss is gone when you stop playing, but not so far that note tails get cut off.",
+    "NOISE SUPPRESSOR|RELEASE": "How quickly the sound is cut after you stop playing. Longer is more natural.",
+    "TREMOLO|DEPTH": "How much the volume dips. 100 = full chop.",
+    "TREMOLO|TRIGGER": "Starts the tremolo when triggered (used with Rise time).",
+    "VIBRATO|TRIGGER": "Starts the vibrato when triggered (used with Rise time).",
+    "PHRASE LOOP|LOOP LEVEL": "Playback volume of the loop.",
+    "TWIST|LEVEL": "Volume of the twist effect.",
+    "WARP|LEVEL": "Volume of the warp effect.",
+    "HARMONIST|VOICE": "One or two harmony voices.",
+    "PITCH SHIFTER|MODE": "How the pitch shifter tracks: faster but rougher, or smoother but with a little lag.",
+    "TERA ECHO|MODE": "Mono or stereo behaviour of the Tera Echo.",
+    "CLASSIC-VIBE|MODE": "Chorus (dry mixed in) or vibrato (pitch wobble only).",
+    "SEND/RETURN|MODE": "Whether the outside effect is in series or mixed in parallel.",
+    "S-BEND|PITCH": "How far the pitch bends, in semitones.",
+    "OCTAVE BASS|-1 OCT": "Volume of the note one octave below.",
+  };
+
+  const noPrefix = (n) => String(n).replace(/^[12AB]:/, "");
+  function param(effect, name) {
+    const fx = String(effect || "").toUpperCase(), n = String(name || "");
+    const pre = n.match(/^([12AB]):/), base = noPrefix(n);
+    let t = OVERRIDE[`${fx}|${base}`] || OVERRIDE[`${fx.replace(/^BASS /, "")}|${base}`] || P[base];
+    if (!t && EQ.test(base)) t = `Boost or cut around ${base}. Lower numbers are the bass end; higher ones the treble.`;
+    if (!t && /^(C|Db|D|Eb|E|F|F#|G|Ab|A|Bb|B)$/.test(base)) t = `The harmony interval used when you play ${/^(A|Ab|E|Eb|F|F#)$/.test(base) ? "an" : "a"} ${base}. Used with a user scale, so each note can have its own harmony.`;
+    if (!t) return "";
+    if (pre) t += /[12]/.test(pre[1]) ? ` (Voice or section ${pre[1]}.)` : ` (Path ${pre[1]}.)`;
+    return t;
+  }
+  function effect(name) {
+    const n = String(name || "").toUpperCase();
+    return EFFECTS[n] || "";
+  }
+
+  // field labels on the other Edit panels
+  const LABELS = {
+    "What the pedal does": "What the built-in expression pedal controls in this patch: volume, wah, volume with the tuner at the heel, a toe-switch flip between volume and wah, or any effect setting.",
+    "Pressing the toe switch": "What happens when you press down hard on the toe of the expression pedal.",
+    "Action": "Toggle: press once for on, again for off. Momentary: on only while you hold it down.",
+    "Switch action": "Toggle: press once for on, again for off. Momentary: on only while you hold it down.",
+    "What an external expression pedal does": "What a second pedal plugged into the EXP 2 jack controls in this patch.",
+    "Effect in this block": "Which effect sits in this spot in the chain. Picking another one starts it from its default settings.",
+    "Effect": "Which effect this applies to.",
+    "Setting": "The setting of that effect that the pedal or switch changes.",
+    "Heel (pedal up)": "The value with the pedal all the way back.",
+    "Toe (pedal down)": "The value with the pedal all the way forward. Put a bigger number at the heel to reverse the direction.",
+    "Value at minimum": "The value when the controller is at its lowest (pedal up, switch off).",
+    "Value at maximum": "The value when the controller is at its highest (pedal down, switch on).",
+    "Controlled by": "What moves this setting: a footswitch, CTL switch, the expression pedal, the internal pedal, the wave pedal, or a MIDI message.",
+    "In use": "Turns this assignment on or off without losing its settings.",
+    "Active from (0–127)": "Only controller values from here up have an effect. Leave 0 and 127 for the full range.",
+    "Active to (0–127)": "Only controller values up to here have an effect.",
+    "Starts when": "For the internal pedal: what starts its sweep (patch selected, or a switch).",
+    "Sweep time (0–100)": "How long the internal pedal takes to sweep from heel to toe.",
+    "Curve": "The shape of the sweep: slow at first, even, or fast at first.",
+    "Wave rate": "Speed of the wave pedal, which moves the setting back and forth on its own.",
+    "Waveform": "Shape of the wave pedal's movement: smooth or stepped.",
+    "Tempo (BPM)": "The patch tempo. Tempo-synced delays and modulation follow it.",
+    "Tempo hold": "When on, the tempo stays the same when you change patches instead of switching to each patch's tempo.",
+    "Key": "The patch's key. The Harmonist uses it to pick the right harmony notes.",
+    "Amp control 1": "Turns the pedal's AMP CTL 1 jack on or off in this patch, for switching channels on an amp.",
+    "Amp control 2": "Turns the pedal's AMP CTL 2 jack on or off in this patch.",
+    "Carryover": "When on, delay and reverb tails keep ringing as you switch to this patch.",
+    "Input sensitivity": "How much input level the pedal expects. Lower it for hot pickups, raise it for weak ones.",
+    "Input setting": "Use the pedal's system input settings, or one of the 10 saved input settings, for this patch.",
+    "MIDI channel": "The MIDI channel the message is sent on.",
+    "Channel": "The MIDI channel the message is sent on.",
+    "Program change (1–128)": "The program change sent to other gear when you pick this patch.",
+    "Program number": "The program change sent to other gear when you pick this patch.",
+    "Bank MSB": "Bank select (high part) sent before the program change. Leave blank if your other gear doesn't use banks.",
+    "Bank LSB": "Bank select (low part) sent before the program change.",
+    "CC number": "The Control Change number the message uses.",
+    "Second CC number": "A second Control Change sent along with the first.",
+    "CC value": "The value sent with the Control Change.",
+    "CC value at minimum": "The CC value sent at the controller's lowest position.",
+    "CC value at maximum": "The CC value sent at the controller's highest position.",
+    "Value": "The value sent.",
+    "Patch name": "Up to 16 characters, shown on the pedal's screen.",
+  };
+  const label = (t) => LABELS[String(t || "").trim()] || "";
+
+  // what a footswitch / CTL / toe switch function does (keyed by the menu text)
+  const FUNCS = {
+    "Off": "The switch does nothing in this patch.",
+    "Bank down": "Steps down one bank of patches.",
+    "Bank up": "Steps up one bank of patches.",
+    "Previous patch": "Goes to the previous patch.",
+    "Next patch": "Goes to the next patch.",
+    "Tap tempo": "Tap it in time to set the patch tempo. Tempo-synced delays and modulation follow.",
+    "Tuner": "Turns the tuner on or off.",
+    "Patch / manual mode": "Switches between patch mode (switches pick patches) and manual mode (switches turn effects on and off).",
+    "Memory / manual mode": "Switches between patch mode (switches pick patches) and manual mode (switches turn effects on and off).",
+    "Tuner / manual mode": "Two jobs on one switch: the tuner and manual mode. See your GX-100 manual for which one is the press and which is the press-and-hold.",
+    "Manual mode / tuner": "Two jobs on one switch: manual mode and the tuner. See your GX-100 manual for which one is the press and which is the press-and-hold.",
+    "Amp control 1": "Switches the pedal's AMP CTL 1 jack, for changing channels on an amp.",
+    "Amp control 2": "Switches the pedal's AMP CTL 2 jack.",
+    "Wah / pedal effect on/off": "Turns the patch's wah or pedal bend on and off.",
+    "Divider channel select": "Switches the divider between its A and B paths.",
+    "Send/return on/off": "Turns the send/return loop on and off.",
+    "Looper control": "Records, plays and overdubs the looper.",
+    "Looper stop": "Stops the looper.",
+    "Looper clear": "Erases the loop.",
+    "MIDI start": "Sends a MIDI start message to other gear (e.g. to start a drum machine).",
+    "Toggle": "Press once for on, again for off.",
+    "Momentary": "On only while you hold it down.",
+  };
+  function func(t) {
+    const k = String(t || "").trim();
+    if (FUNCS[k]) return FUNCS[k];
+    const m = k.match(/^Select patch (\d)$/);
+    return m ? `Picks patch ${m[1]} of the current bank.` : "";
+  }
+
+  return { effect, param, label, func };
+})();
+if (typeof module !== "undefined") module.exports = INFO;
 
 </script>
 <script>
@@ -1306,7 +1658,10 @@ class Controller {
       if (this.memory !== memory) throw new Error(`Couldn't switch to ${G.memoryLabel(memory)}. Check that MAP SELECT is set to FIX on the pedal`);
       await this.loadPatch();
     }
-    if ((this.blocks || []).some((b) => b.routing)) throw new Error("This patch splits the signal (divider/mixer). Pick a simpler patch to load the tone into");
+    if ((this.blocks || []).some((b) => b.routing)) {
+      const e = new Error(`${G.memoryLabel(this.memory)} splits the signal (it uses a Divider/Mixer), so the recipe's tone can't be built in it. Pick an ordinary patch for this part`);
+      e.code = "SPLIT"; throw e;
+    }
     const T = G.TEMP_BASE, warnings = [...p.warnings];
     const first = p.sections[0], onKeys = new Set(first ? first.on : p.blocks.map((b) => b.key));
     const steps = p.blocks.length + 2;
@@ -1385,7 +1740,18 @@ class Controller {
     const clamp = (v) => Math.max(0, Math.min(G.LEVEL_MAX, Math.round(v)));
     let specs, notes = "";
     if (doc.format === "gx100-song-v2") {
-      const msg = await this.loadTone(file, targets[0].memory);
+      // The tone is built in one of the chosen patches, then written to all of them. A patch that
+      // splits the signal (divider/mixer) can't be rebuilt here, so use the first one that doesn't.
+      let msg = null;
+      const split = [];
+      for (const t of targets) {
+        try { msg = await this.loadTone(file, t.memory); break; } catch (e) { if (e.code !== "SPLIT") throw e; split.push(t.memory); }
+      }
+      if (msg === null) {
+        throw new Error(split.length === 1
+          ? `${G.memoryLabel(split[0])} splits the signal (it uses a Divider/Mixer), so the recipe's tone can't be built in it. Nothing was changed. Pick a different patch for this part, or add a part with an ordinary patch: the tone is built there and then written to every part, including ${G.memoryLabel(split[0])}`
+          : `All the patches you picked (${split.map((n) => G.memoryLabel(n)).join(", ")}) split the signal (they use a Divider/Mixer), so the recipe's tone can't be built in any of them. Nothing was changed. Pick at least one ordinary patch; the tone is built there and then written to every part`);
+      }
       const m = msg.match(/\(not saved yet[^)]*\)\.?\s*(.*)$/); if (m && m[1]) notes = " " + m[1];
       const p = R.plan(doc), at = new Map(p.blocks.map((b, i) => [b.key, i]));
       const base = p.level !== null ? p.level : this.level;
@@ -2195,6 +2561,12 @@ function isoNow() {
   .prm .ctl input[type=range] { flex: 1; height: 30px; }
   .prm .ctl .btn { height: 36px; width: 40px; padding: 0; font-size: 18px; }
   .prm .ctl select { height: 40px; flex: 1; }
+  .info-btn { width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--line); background: transparent; color: var(--muted); font: italic 700 13px Georgia, serif; padding: 0; margin-left: 8px; vertical-align: middle; cursor: pointer; flex: none; }
+  .info-btn.on { background: var(--accent); border-color: var(--accent); color: #111; }
+  .info-txt { font-size: 13px; line-height: 1.4; color: var(--muted); background: rgba(255,255,255,.04); border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 10px; margin: 6px 0 2px; }
+  .prm .info-txt, .swrow .info-txt { grid-column: 1 / -1; margin: 0; }
+  .swrow b { display: flex; align-items: center; }
+  .prm .pn { display: flex; align-items: center; }
   .prm.flash { background: #2a2410; box-shadow: inset 3px 0 0 var(--warn); padding-left: 10px; }
   .tog { height: 36px; min-width: 64px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel2); font-weight: 700; font-size: 13px; }
   .tog.on { background: var(--accent); border-color: var(--accent); color: #1a0d05; }
@@ -2414,6 +2786,7 @@ function isoNow() {
           <select id="eFxType"></select>
           <span class="note" style="margin:0">Picking a different effect starts it from its default settings.</span>
         </div>
+        <p class="info-txt hidden" id="fxAbout"></p>
         <p class="note" id="fxNote">Turn a knob on the pedal and the matching setting lights up here.</p>
         <div id="fxParams"></div>
       </div>
@@ -2453,7 +2826,7 @@ function isoNow() {
     <p class="note hidden" id="songsEmpty">No recipes yet.</p>
     <div class="row" id="recipeBtns">
       <button class="btn wide" id="pasteOpen">+ Add recipe</button>
-      <button class="btn wide" id="songImportBtn">Import recipe</button>
+      <button class="btn wide" id="songImportBtn">Import recipe file</button>
     </div>
     <section class="card hidden" id="pasteCard">
       <div class="bk-title" style="margin-bottom:8px">Paste a song recipe</div>
@@ -3257,6 +3630,8 @@ function isoNow() {
       const b = (s.blocks || []).find((x) => x.slot === sheetItem.fx);
       if (!b) { closeSheet(); return; }
       $("sheetTitle").textContent = `${b.slot + 1}. ${b.name}`;
+      const about = INFO.effect(b.name);
+      $("fxAbout").textContent = about; $("fxAbout").classList.toggle("hidden", !about);
       $("eFxOn").classList.toggle("on", b.on); $("eFxOn").textContent = b.on ? "On" : "Off";
       if (fxdata && document.activeElement !== $("eFxType")) fillSelect($("eFxType"), TYPE_LIST(), b.type);
     } else {
@@ -3738,6 +4113,50 @@ function isoNow() {
     });
   }
 
+  // ⓘ next to a label: tap to show or hide a short explanation under it
+  function addInfo(labelEl, text, container) {
+    if (!text || labelEl.querySelector(".info-btn")) return;
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.className = "info-btn"; btn.textContent = "i";
+    btn.setAttribute("aria-label", `About ${labelEl.textContent.trim()}`); btn.setAttribute("aria-expanded", "false");
+    const txt = document.createElement("div"); txt.className = "info-txt hidden";
+    const fill = () => { txt.textContent = typeof text === "function" ? text() : text; };
+    fill(); txt._fill = fill;
+    btn.addEventListener("click", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      fill();
+      const open = txt.classList.toggle("hidden") === false;
+      btn.classList.toggle("on", open); btn.setAttribute("aria-expanded", String(open));
+    });
+    labelEl.appendChild(btn);
+    if (container) container.appendChild(txt); else labelEl.after(txt);
+  }
+  // every panel field whose label has an explanation gets an ⓘ, including panels built later
+  function decorateFields(root) {
+    root.querySelectorAll(".field > span:first-child").forEach((sp) => {
+      if (sp.dataset.infoDone) return;
+      sp.dataset.infoDone = "1";
+      const t = INFO.label(sp.childNodes[0] ? sp.childNodes[0].textContent : sp.textContent);
+      if (t) addInfo(sp, t);
+    });
+    // footswitch / CTL rows: explain the function picked in the row's menus
+    root.querySelectorAll(".swrow").forEach((row) => {
+      const name = row.querySelector("b"), sels = row.querySelectorAll("select");
+      if (!name || !sels.length || row.dataset.infoDone) return;
+      row.dataset.infoDone = "1";
+      const say = () => [...sels].map((x, i) => { const t = x.selectedOptions[0] ? INFO.func(x.selectedOptions[0].textContent) : ""; return t && i ? `Action: ${t}` : t; }).filter(Boolean).join(" ");
+      addInfo(name, say, row);
+      const txt = row.querySelector(".info-txt");
+      sels.forEach((x) => x.addEventListener("change", () => txt._fill()));
+    });
+  }
+  let infoQueued = false;
+  new MutationObserver(() => {
+    if (infoQueued) return; infoQueued = true;
+    requestAnimationFrame(() => { infoQueued = false; document.querySelectorAll(".sheet").forEach(decorateFields); });
+  }).observe(document.body, { childList: true, subtree: true });
+  document.querySelectorAll(".sheet").forEach(decorateFields);
+
   function valueText(p) {
     if (p.kind === "toggle") return p.value ? "On" : "Off";
     if (p.kind === "choice") return "";
@@ -3752,6 +4171,8 @@ function isoNow() {
       const row = document.createElement("div"); row.className = "prm"; row.dataset.k = p.k;
       row.innerHTML = `<span class="pn">${esc(pretty(p.name))}</span><span class="pv"></span><div class="ctl"></div>`;
       const ctl = row.querySelector(".ctl");
+      const help = INFO.param(G.FX_TYPES[fx.type], p.name);
+      if (help) addInfo(row.querySelector(".pn"), help, row);
       if (p.kind === "toggle") {
         const t = document.createElement("button"); t.className = "tog";
         t.addEventListener("click", () => { const cur = state.fx.params[p.k].value; setVal(p, cur ? 0 : 1, true); });
